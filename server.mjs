@@ -21,6 +21,7 @@ import { scanArchiveRoot } from './lib/scan-archive.mjs';
 import { evidenceCaseSummary, recordHumanReview, syncEvidenceCase } from './lib/evidence-case.mjs';
 import { archiveEvidenceCase, archiveEvidenceDocument, evidenceLibrarySummary, rebuildEvidenceLibrary } from './lib/evidence-library.mjs';
 import { publicEvidenceFeed, setEvidencePublication } from './lib/public-evidence.mjs';
+import { PatsnapClient, PATSNAP_PATENT_INFO_URL } from './lib/patsnap.mjs';
 
 const ROOT=dirname(fileURLToPath(import.meta.url));
 loadEnv(ROOT);
@@ -61,6 +62,7 @@ export function createApp(options={}) {
   const allowedHostnames=new Set(['127.0.0.1','localhost',...(options.allowedHostnames || [])].map(value=>String(value).toLocaleLowerCase()).filter(Boolean)),accessUsername=String(options.accessUsername || 'team'),accessPassword=String(options.accessPassword || ''),publicAdmin=Boolean(options.publicAdmin),authRequired=Boolean(accessPassword && !publicAdmin),authSessions=new Map(),loginAttempts=new Map(),sessionHours=Math.min(168,Math.max(1,Number(options.sessionHours) || 12));
   const store=new Store(directory), settings=settingsManager(directory);
   const testModelConnection=options.testModelConnection || verifyModelConnection;
+  const patsnapFactory=options.patsnapFactory || (apiKey=>new PatsnapClient(apiKey));
   if(options.seed!==false && !store.projects().length)store.saveProject(createDemo());
   // Upgrade only bundled demo content; preserve its previous state in the local archive.
   if(options.seed!==false)for(const old of store.projects().filter(p=>p.isDemo && p.demoVersion!==2)){
@@ -205,7 +207,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.10.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.11.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/archive')return downloadScanArchive(res,scanner.config().archiveDirectory);
@@ -435,6 +437,14 @@ export function createApp(options={}) {
         const view=settings.recordTest('search');
         return json(res,{message:'Tavily 测试成功：搜索接口和密钥可用（本次消耗 1 Credit）',verifiedAt:view.connectionTests.searchVerifiedAt});
       }
+      if(req.method==='POST' && path==='/api/settings/test-patsnap-and-save'){
+        const input=await body(req),prepared=settings.preparePatentSource(input);
+        const patentNumber=String(input.patentNumber || store.projects().find(project=>!project.isDemo && /^[A-Z]{2}\d{6,16}[A-Z]\d?$/i.test(String(project.patentNumber || '').replace(/[ .-]/g,'')))?.patentNumber || '').trim();
+        if(!patentNumber)throw new AppError('请先导入一件带公开（公告）号的专利，再测试智慧芽接口');
+        await patsnapFactory(prepared.apiKey).claims([patentNumber]);
+        const view=settings.commitPatentSource(prepared);
+        return json(res,{message:`智慧芽连接成功，已读取 ${patentNumber} 的完整权利要求并安全保存 API Key`,verifiedAt:view.patentSource.verifiedAt,settings:view});
+      }
       if(req.method==='POST' && path==='/api/import')return json(res,await importDocument(await body(req),directory,store));
       if(req.method==='POST' && path==='/api/extract-url'){
         const input=await body(req), url=safeURL(input.url,true), c=settings.get();
@@ -457,6 +467,29 @@ export function createApp(options={}) {
           if(!['md','json','csv'].includes(format))throw new AppError('不支持的导出格式');
           const content=format==='md'?markdownReport(p):format==='csv'?csvReport(p):JSON.stringify({...p,runs:store.runs(p.id)},null,2);
           res.writeHead(200,{'Content-Type':format==='json'?'application/json; charset=utf-8':format==='csv'?'text/csv; charset=utf-8':'text/markdown; charset=utf-8','Content-Disposition':`attachment; filename="patent-trace-${p.id.slice(0,8)}.${format}"`});return res.end(content);
+        }
+        if(req.method==='POST' && action==='sync-patsnap'){
+          const input=await body(req);assertScannerIdle();p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);
+          if(p.isDemo)throw new AppError('演示专利不能从智慧芽更新');
+          if(!p.patentNumber)throw new AppError('这件资产缺少公开（公告）号，请先补充专利号');
+          const sourceConfig=settings.patentSource();if(!sourceConfig.apiKey)throw new AppError('请先在连接设置中配置并测试智慧芽开放平台 API Key');
+          const modelConfig=settings.get(settings.get().agentRouting?.submitterProvider);if(!modelConfig.apiKey || !modelConfig.model)throw new AppError('请先配置初筛 Agent；自动取数后将立即调用它拆解权利要求');
+          if(agent.controllers.size>=2)throw new AppError('已有两个任务运行中，请稍后重试',409);
+          const fetched=(await patsnapFactory(sourceConfig.apiKey).claims([p.patentNumber]))[0],claims=preparedClaimInput(fetched.claimText),changed=normalize(claims.text)!==normalize(p.claimText);
+          if(changed){
+            archiveMappings(p,'智慧芽 API 自动同步权利要求');
+            p.claimTextHistory=[...(p.claimTextHistory || []),{archivedAt:now(),reason:'智慧芽 API 自动同步前的版本',claimText:p.claimText,claims:p.claims,claimsApproved:p.claimsApproved,claimsApprovedAt:p.claimsApprovedAt || null,claimsApprovedBy:p.claimsApprovedBy || '',importSource:p.importSource || null}].slice(-10);
+            p.claimText=claims.text;if(claims.text!==claims.original)p.claimSourceText=claims.original;else delete p.claimSourceText;
+            p.claims=[];resetClaimsApproval(p);p.searchPlan=[];
+            if((!p.title || p.title===`专利 ${p.patentNumber}`) && fetched.title)p.title=fetched.title;
+            p.importSource={mode:'patsnap_api',claimOnly:true,sourceUrl:fetched.sourceUrl || PATSNAP_PATENT_INFO_URL,apiEndpoint:fetched.apiEndpoint || PATSNAP_PATENT_INFO_URL,sourceFileId:null,fileName:'',fileSha256:'',sheetName:'',rowNumber:null,
+              claimCount:claims.count,rawCharacters:claims.original.length,storedCharacters:claims.text.length,removedLines:claims.removedLines,removedCharacters:claims.removedCharacters,importedAt:now()};
+            p=store.saveProject(p);indexPatent(store,p);rescreenPortfolio();rescreenDiscoveries();
+          }
+          const progress=claimProgress(p);
+          if(progress.needsSelection)return json(res,{project:enrich(p),run:null,changed,message:'智慧芽已返回多套权利要求，请先选择要拆解的一套'},200);
+          if(!changed && progress.complete && input.forceParse!==true)return json(res,{project:enrich(p),run:null,changed:false,message:'智慧芽权利要求与当前版本一致，现有拆解完整，未重复调用模型'},200);
+          const run=agent.start(p.id,'parse');return json(res,{project:enrich(store.project(p.id)),run,changed,message:changed?'已从智慧芽更新完整权利要求，拆解任务已启动':'权利要求没有变化，未完成的拆解已继续'},202);
         }
         if(req.method==='POST' && action==='runs'){const input=await body(req);return json(res,agent.start(p.id,input.kind),202);}
         if(req.method==='POST' && action==='approve-claims'){

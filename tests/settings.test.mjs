@@ -111,3 +111,14 @@ test('candidate provider changes remain uncommitted until every connection test 
   assert.ok(view.providerProfiles.deepseek.verifiedAt);
   assert.ok(view.providerProfiles.zhipu_glm.verifiedAt);
 });
+
+test('Patsnap API credentials are verified separately and never exposed',t=>{
+  const directory=temporary(t),settings=settingsManager(directory);
+  const prepared=settings.preparePatentSource({apiKey:'patsnap-secret'});
+  assert.equal(settings.publicView().patentSource.configured,false);
+  let view=settings.commitPatentSource(prepared);
+  assert.equal(view.patentSource.configured,true);assert.ok(view.patentSource.verifiedAt);assert.ok(!JSON.stringify(view).includes('patsnap-secret'));
+  settings.save({provider:'deepseek',apiKey:'model-secret'});
+  assert.equal(settings.patentSource().apiKey,'patsnap-secret');
+  assert.match(readFileSync(join(directory,'settings.json'),'utf8'),/patsnap-secret/);
+});

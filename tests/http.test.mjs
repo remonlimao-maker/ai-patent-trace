@@ -150,6 +150,21 @@ test('Patsnap XLSX refresh updates an existing patent without duplicating the as
   response=await request('/api/projects/claims-update',{items:[{...preview,mode:'patsnap_excel'}]});assert.equal(response.status,409);assert.match((await response.json()).error,/其他同事更新/);
 });
 
+test('Patsnap API sync updates claims and immediately starts decomposition',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-patsnap-sync-test-')),claimText='1. 一种无线通信方法，包括接收配置信息。\n2. 根据权利要求1所述的方法，还包括发送功率报告。';
+  const app=createApp({directory,seed:false,scannerOptions:{autoStart:false},patsnapFactory:key=>({claims:async numbers=>{assert.equal(key,'patsnap-data-key');assert.deepEqual(numbers,['CN114466440B']);return [{patentNumber:numbers[0],title:'发射功率控制方法',claimText,sourceUrl:'https://connect.zhihuiya.com/shhgy/reportdata/patent-info'}];}}),agentOptions:{modelFactory:()=>({json:async(_task,data)=>({parentNumbers:data.claimNumber==='2'?['1']:[],dependencyMode:'all',features:[{label:`权利要求${data.claimNumber}`,text:data.claimText}]})})}});
+  app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
+  t.after(async()=>{await new Promise(resolve=>app.server.close(resolve));app.store.close();rmSync(directory,{recursive:true,force:true});});
+  const base=`http://127.0.0.1:${app.server.address().port}`,request=(path,payload,method='POST',headers={})=>fetch(base+path,{method,headers:{'Content-Type':'application/json','X-App-Token':app.token,...headers},...(payload?{body:JSON.stringify(payload)}:{})});
+  let response=await request('/api/projects',{title:'旧名称',patentNumber:'CN114466440B',claimText:'1. 一种旧方法，包括旧配置。',jurisdiction:'中国'});assert.equal(response.status,201);let project=await response.json();
+  response=await request('/api/settings',{provider:'deepseek',apiKey:'model-key',model:'test-model'});assert.equal(response.status,200);
+  response=await request('/api/settings/test-patsnap-and-save',{apiKey:'patsnap-data-key',patentNumber:'CN114466440B'});assert.equal(response.status,200);const configured=await response.json();assert.equal(configured.settings.patentSource.configured,true);assert.ok(!JSON.stringify(configured).includes('patsnap-data-key'));
+  response=await request(`/api/projects/${project.id}/sync-patsnap`,{},'POST',{'X-Project-Version':project.updatedAt});assert.equal(response.status,202);const started=await response.json();assert.ok(started.run);assert.equal(started.changed,true);
+  for(let i=0;i<100 && app.store.run(started.run.id).status!=='completed';i++)await new Promise(resolve=>setTimeout(resolve,10));
+  project=app.store.project(project.id);assert.equal(project.claims.length,2);assert.equal(project.importSource.mode,'patsnap_api');assert.match(project.claimText,/发送功率报告/);assert.equal(project.claimsApproved,false);assert.match(project.claimTextHistory.at(-1).claimText,/旧方法/);
+  response=await request(`/api/projects/${project.id}/sync-patsnap`,{},'POST',{'X-Project-Version':project.updatedAt});assert.equal(response.status,200);const unchanged=await response.json();assert.equal(unchanged.run,null);assert.equal(unchanged.changed,false);assert.match(unchanged.message,/未重复调用模型/);
+});
+
 test('dual Agent credentials are committed only after both providers pass',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-atomic-settings-test-')),app=createApp({directory,seed:false,testModelConnection:async config=>{if(config.apiKey.includes('bad'))throw new Error('simulated provider failure');}});
   app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
@@ -176,7 +191,7 @@ test('shared team login uses an application session instead of browser Basic Aut
   response=await fetch(base+'/login');assert.equal(response.status,200);assert.match(await response.text(),/登录团队工作区/);
   response=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'team',password:'wrong-password'})});assert.equal(response.status,401);
   response=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'team',password:'office-password-123'})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^patent_trace_session=/);
-  response=await fetch(base+'/api/session',{headers:{Cookie:cookie}});assert.equal(response.status,200);const session=await response.json();assert.equal(session.authentication.required,true);assert.equal(session.authentication.username,'team');assert.ok(session.authentication.expiresAt>Date.now());assert.equal(session.authentication.sessionHours,12);assert.equal(session.version,'1.10.0');
+  response=await fetch(base+'/api/session',{headers:{Cookie:cookie}});assert.equal(response.status,200);const session=await response.json();assert.equal(session.authentication.required,true);assert.equal(session.authentication.username,'team');assert.ok(session.authentication.expiresAt>Date.now());assert.equal(session.authentication.sessionHours,12);assert.equal(session.version,'1.11.0');
   response=await fetch(base+'/api/projects',{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json','X-App-Token':session.token},body:JSON.stringify({title:'Team patent',claimText:'1. A team claim.'})});assert.equal(response.status,201);
   response=await fetch(base+'/api/auth/logout',{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json','X-App-Token':session.token},body:'{}'});assert.equal(response.status,200);assert.match(response.headers.get('set-cookie'),/Max-Age=0/);
   response=await fetch(base+'/api/session',{headers:{Cookie:cookie}});assert.equal(response.status,401);
@@ -185,7 +200,7 @@ test('shared team login uses an application session instead of browser Basic Aut
 test('team public collaboration exposes the full workspace and redirects the old read-only path',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-public-admin-test-')),app=createApp({directory,accessPassword:'fallback-password-123',publicAdmin:true});app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
   t.after(async()=>{await new Promise(resolve=>app.server.close(resolve));app.store.close();rmSync(directory,{recursive:true,force:true});});
-  const base=`http://127.0.0.1:${app.server.address().port}`;let response=await fetch(base+'/api/session');assert.equal(response.status,200);const session=await response.json();assert.equal(session.publicAdmin,true);assert.equal(session.version,'1.10.0');
+  const base=`http://127.0.0.1:${app.server.address().port}`;let response=await fetch(base+'/api/session');assert.equal(response.status,200);const session=await response.json();assert.equal(session.publicAdmin,true);assert.equal(session.version,'1.11.0');
   response=await fetch(base+'/public',{redirect:'manual'});assert.equal(response.status,302);assert.equal(response.headers.get('location'),'/');
   response=await fetch(base+'/api/projects',{method:'POST',headers:{'Content-Type':'application/json','X-App-Token':session.token},body:JSON.stringify({title:'Team patent',claimText:'1. A team claim.'})});assert.equal(response.status,201);
 });
