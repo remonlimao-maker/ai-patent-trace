@@ -126,7 +126,7 @@ export function createApp(options={}) {
   const monitoring=()=>{
     const config=scanner.config(),allItems=store.scanItems(),qualityItems=allItems.filter(item=>item.evidenceQuality?.accepted!==false),matchedItems=qualityItems.filter(item=>item.screening?.some(candidate=>candidate.status==='candidate')),
       visibleItems=matchedItems.filter(item=>item.status!=='ignored'),items=visibleItems.map(({text,...item})=>({...item,textPreview:text.slice(0,500)})),runs=store.scanRuns().slice(0,30);
-    return {config,items,runs,activeRun:runs.find(run=>['queued','running','cancelling'].includes(run.status)) || null,stats:{total:items.length,new:items.filter(item=>item.status==='new').length,
+    return {config,items,runs,activeRun:runs.find(run=>['queued','running','cancelling'].includes(run.status)) || null,stats:{total:items.length,new:items.filter(item=>item.status==='new').length,pendingAgentReview:items.filter(item=>scanner.needsAgentReview(item)).length,
       suspicious:items.filter(item=>item.suspicious).length,high:items.filter(item=>item.triage?.tier==='high').length,aiReviewed:items.filter(item=>item.triage && item.triage.provider!=='local').length,
       targeted:items.filter(item=>item.lane==='targeted').length,broad:items.filter(item=>item.lane==='broad').length,inScope:items.filter(item=>item.inScope).length,
       focused:items.filter(item=>item.evidenceQuality?.accepted).length,official:items.filter(item=>item.evidenceQuality?.official).length,
@@ -207,7 +207,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.11.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.11.1',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/archive')return downloadScanArchive(res,scanner.config().archiveDirectory);
@@ -222,6 +222,7 @@ export function createApp(options={}) {
       if(req.method==='PATCH' && publicationMatch){const input=await body(req),evidence=store.evidenceCase(publicationMatch[1]),saved=store.saveEvidenceCase(setEvidencePublication(evidence,input));archiveEvidenceCase(store,saved);return json(res,evidenceCaseSummary(saved));}
       if(req.method==='PATCH' && path==='/api/monitoring/config')return json(res,scanner.saveConfig(await body(req)));
       if(req.method==='POST' && path==='/api/monitoring/runs'){await body(req);return json(res,scanner.start('manual'),202);}
+      if(req.method==='POST' && path==='/api/monitoring/review-pending'){await body(req);return json(res,scanner.startPendingReview(),202);}
       const scanRunMatch=path.match(/^\/api\/monitoring\/runs\/([a-f0-9-]+)(\/cancel)?$/);
       if(scanRunMatch){if(req.method==='GET')return json(res,store.scanRun(scanRunMatch[1]));if(req.method==='POST' && scanRunMatch[2]){await body(req);return json(res,scanner.cancel(scanRunMatch[1]));}}
       const scanItemMatch=path.match(/^\/api\/monitoring\/items\/([a-f0-9-]+)$/);
