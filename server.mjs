@@ -122,11 +122,13 @@ export function createApp(options={}) {
   const rescreenPortfolio=()=>{const projects=store.projects();for(const stored of store.evidenceDocuments()){const document=hydrateEvidenceDocument(stored);document.screening=hybridScreenEvidence(store,document,projects);saveEvidenceDocument(document);}};
   const rescreenDiscoveries=()=>{const projects=store.projects();for(const item of store.scanItems()){item.screening=hybridScreenEvidence(store,item,projects);item.triage=null;item.suspicious=false;store.saveScanItem(item);syncEvidenceCase(store,item);}};
   const monitoring=()=>{
-    const config=scanner.config(),allItems=store.scanItems(),items=allItems.filter(item=>item.evidenceQuality?.accepted!==false).map(({text,...item})=>({...item,textPreview:text.slice(0,500)})),runs=store.scanRuns().slice(0,30);
+    const config=scanner.config(),allItems=store.scanItems(),qualityItems=allItems.filter(item=>item.evidenceQuality?.accepted!==false),matchedItems=qualityItems.filter(item=>item.screening?.some(candidate=>candidate.status==='candidate')),
+      visibleItems=matchedItems.filter(item=>item.status!=='ignored'),items=visibleItems.map(({text,...item})=>({...item,textPreview:text.slice(0,500)})),runs=store.scanRuns().slice(0,30);
     return {config,items,runs,activeRun:runs.find(run=>['queued','running','cancelling'].includes(run.status)) || null,stats:{total:items.length,new:items.filter(item=>item.status==='new').length,
       suspicious:items.filter(item=>item.suspicious).length,high:items.filter(item=>item.triage?.tier==='high').length,aiReviewed:items.filter(item=>item.triage && item.triage.provider!=='local').length,
       targeted:items.filter(item=>item.lane==='targeted').length,broad:items.filter(item=>item.lane==='broad').length,inScope:items.filter(item=>item.inScope).length,
-      focused:items.filter(item=>item.evidenceQuality?.accepted).length,official:items.filter(item=>item.evidenceQuality?.official).length,filtered:allItems.length-items.length}};
+      focused:items.filter(item=>item.evidenceQuality?.accepted).length,official:items.filter(item=>item.evidenceQuality?.official).length,
+      ignored:matchedItems.filter(item=>item.status==='ignored').length,unmatched:qualityItems.length-matchedItems.length,filtered:allItems.length-qualityItems.length}};
   };
   const reviewCases=()=>{
     const cases=store.evidenceCases().map(evidenceCaseSummary),statuses=cases.map(item=>item.humanReview.status);
@@ -203,7 +205,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.9.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.10.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/archive')return downloadScanArchive(res,scanner.config().archiveDirectory);

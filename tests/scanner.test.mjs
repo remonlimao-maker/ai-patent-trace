@@ -32,9 +32,9 @@ test('query plan covers active targets, aliases, watched domains and broad topic
   const config={...defaultMonitoringConfig(),maxQueries:5,broadTopics:['Wi-Fi 7'],watchDomains:['expert.example']};
   const queries=buildScanQueries(config,{targetCompanies:[company]},[]);
   assert.equal(queries[0].lane,'targeted');assert.match(queries[0].query,/Acme Devices/);assert.match(queries[0].query,/艾克米/);
-  assert.equal(queries.filter(row=>row.lane==='targeted').length,4);assert.equal(queries.filter(row=>row.lane==='broad').length,1);
+  assert.equal(queries.filter(row=>row.lane==='targeted').length,3);assert.equal(queries.filter(row=>row.lane==='broad').length,2);
   assert.equal(queries[0].officialDomain,'acme.example');assert.match(queries[0].query,/product manual/);
-  assert.ok(queries.some(row=>row.query.startsWith('site:expert.example')));
+  assert.ok(queries.some(row=>row.query.startsWith('site:expert.example')));assert.ok(queries.some(row=>row.lane==='broad' && !row.query.startsWith('site:expert.example')));
 });
 
 test('target evidence quality rejects social noise and unverifiable companies while retaining product documents and engineering blogs',()=>{
@@ -46,7 +46,10 @@ test('target evidence quality rejects social noise and unverifiable companies wh
   assert.equal(assessPublicEvidence({title:'Butterfly monitoring with AI and 5G networks',url:'https://acme.example/news/butterflies',text:'Acme Devices supports an environmental project that uses AI over a 5G network.'},{lane:'targeted',targetCompany:company}).accepted,false);
   const blog=assessPublicEvidence({title:'Engineering blog: Acme X100 5G teardown',url:'https://expert.example/blog/acme-x100',text:'Independent 5G NR reverse engineering measurements for the Acme X100 model.',score:.7},{lane:'targeted',targetCompany:company});
   assert.equal(blog.accepted,true);assert.equal(blog.sourceType,'teardown');
-  assert.equal(assessPublicEvidence({title:'Acme Wi-Fi 7 router manual',url:'https://docs.acme.example/wifi7.pdf',text:'Acme Devices Wi-Fi 7 router user manual and specification.',score:.95},{lane:'targeted',targetCompany:company}).accepted,false);
+  assert.equal(assessPublicEvidence({title:'Acme Wi-Fi 7 router manual',url:'https://docs.acme.example/wifi7.pdf',text:'Acme Devices Wi-Fi 7 router user manual and specification.',score:.95},{lane:'targeted',targetCompany:company}).accepted,true);
+  assert.equal(assessPublicEvidence({title:'Acme L200 LTE product manual',url:'https://docs.acme.example/l200.pdf',text:'Acme Devices L200 4G LTE modem technical specification.',score:.95},{lane:'targeted',targetCompany:company}).accepted,true);
+  assert.equal(assessPublicEvidence({title:'Acme wireless products',url:'https://acme.example/',text:'Acme Devices wireless communication product homepage with 4G and 5G links.',score:.95},{lane:'targeted',targetCompany:company}).accepted,false);
+  assert.equal(assessPublicEvidence({title:'Acme wireless products',url:'https://acme.example/?utm_source=search',text:'Acme Devices wireless communication product homepage with 4G and 5G links.',score:.95},{lane:'targeted',targetCompany:company}).accepted,false);
   assert.equal(assessPublicEvidence({title:'Bilderstrecken Alphabetische Liste',url:'https://winfuture.de/bilder/',text:'Older gallery index mentioning Acme Devices and 5G among hundreds of unrelated consumer-news links.'},{lane:'targeted',targetCompany:company}).accepted,false);
   assert.equal(assessPublicEvidence({title:'Telecom industry news and analysis',url:'https://news.example/',text:'News homepage covering 5G, cloud, AI and finance. Download our whitepaper.'},{lane:'broad'}).accepted,false);
 });
@@ -54,12 +57,13 @@ test('target evidence quality rejects social noise and unverifiable companies wh
 test('scanner stores classified findings and deduplicates later runs',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-scanner-test-')),store=new Store(directory);
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const project={...createDemo(),isDemo:false,claimsApproved:true,products:[],mappings:[],mappingHistory:[],patentNumber:'CN-SCAN-001'};store.saveProject(project);indexPatent(store,project);
   const company=targetCompany({name:'Acme Devices',aliases:'Acme',website:'https://acme.example',productLines:'5G 模组',priority:'high'});
   store.saveScope({id:'default',targetCompanies:[company]});
   const calls=[];
   const searchFactory=()=>({search:async(query,options)=>{calls.push({query,options});return query.includes('Acme Devices')?
-    [{title:'Acme X1 5G NR Product Manual',url:'https://docs.acme.example/x1?utm_source=scan',text:'Acme X1 product manual describes a 5G NR wireless modem and antenna control implementation in technical detail.',score:.9,publishedDate:'2026-09-01'}]:
-    [{title:'Independent 5G engineering blog analysis',url:'https://expert.example/blog/x1#section',text:'Engineering blog analysis explains a 5G NR wireless modem implementation with measured protocol behavior.',score:.7,publishedDate:'2026-09-02'}];}});
+    [{title:'Acme X1 5G NR Product Manual',url:'https://docs.acme.example/x1?utm_source=scan',text:'Acme X1 product manual describes a 5G NR terminal receiving RRC configuration with CSI-RS resources and reporting CQI.',score:.9,publishedDate:'2026-09-01'}]:
+    [{title:'Independent 5G engineering blog analysis',url:'https://expert.example/blog/x1#section',text:'Engineering blog analysis explains a 5G NR terminal receiving RRC configuration with CSI-RS resources and reporting CQI.',score:.7,publishedDate:'2026-09-02'}];}});
   const scanner=new Scanner(store,()=>({tavilyKey:'test-key'}),{autoStart:false,searchFactory});
   t.after(()=>scanner.close());
   const archiveDirectory=join(directory,'chosen-archive');
@@ -83,12 +87,13 @@ test('AI scanner plans queries, extracts a snapshot and stores only verified sus
   const directory=mkdtempSync(join(tmpdir(),'patent-ai-scanner-test-')),store=new Store(directory);
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   const project={...createDemo(),isDemo:false,claimsApproved:true,products:[],mappings:[],mappingHistory:[],patentNumber:'CN-TEST-001'};store.saveProject(project);indexPatent(store,project);
+  for(let index=2;index<=7;index++){const candidate={...createDemo(),isDemo:false,claimsApproved:true,products:[],mappings:[],mappingHistory:[],patentNumber:`CN-TEST-00${index}`,title:`无线通信候选专利 ${index}`};store.saveProject(candidate);indexPatent(store,candidate);}
   const company=targetCompany({name:'Acme Devices',aliases:'Acme',website:'https://acme.example',productLines:'5G 终端',priority:'high'});store.saveScope({id:'default',targetCompanies:[company]});
-  const quote='X100 terminal receives RRC configuration including CSI-RS resource parameters and measures CSI-RS to obtain CQI.';
+  const quote='X100 terminal receives RRC configuration including CSI-RS resource parameters and measures CSI-RS to obtain CQI.';let selectedProjectId='';
   const modelFactory=(settings,_signal,onCall)=>({json:async(_task,data,_schema,name)=>{
     onCall('model');
     if(name==='scanner_query_plan')return {queries:[{query:'Acme Devices X100 CSI-RS product manual',lane:'targeted',targetCompanyId:company.id,rationale:'定位具体型号手册'}]};
-    if(name==='scanner_document_screening')return {items:data.documents.map(document=>({itemId:document.itemId,tier:'high',reason:'DeepSeek 提交：具体型号资料逐字披露 CSI-RS 配置和测量流程。',productName:'5G terminal',model:'X100',version:'',patentProjectIds:[document.candidatePatents[0].projectId],quotes:[quote],gaps:['核对销售版本与发布日期']}))};
+    if(name==='scanner_document_screening'){assert.equal(data.documents[0].candidatePatents.length,7);selectedProjectId=data.documents[0].candidatePatents[0].projectId;return {items:data.documents.map(document=>({itemId:document.itemId,tier:'high',reason:'DeepSeek 提交：具体型号资料逐字披露 CSI-RS 配置和测量流程。',productName:'5G terminal',model:'X100',version:'',patentProjectIds:[document.candidatePatents[0].projectId],quotes:[quote],gaps:['核对销售版本与发布日期']}))};}
     assert.equal(settings.provider,'deepseek');return {items:data.documents.map(document=>({itemId:document.itemId,decision:'approve',tier:'high',reason:'DeepSeek 复核角色使用独立请求核验原文、型号、引文和候选专利后同意提交。',productName:'5G terminal',model:'X100',version:'',patentProjectIds:[document.screeningProposal.patentProjectIds[0]],quotes:[quote],gaps:['人工核对销售版本与发布日期']}))};
   }});
   const searchFactory=(_key,_signal,onCall)=>({
@@ -100,7 +105,7 @@ test('AI scanner plans queries, extracts a snapshot and stores only verified sus
   t.after(()=>scanner.close());scanner.saveConfig({targeted:true,broad:false,maxQueries:2,maxResults:2,sourceTypes:['official_document','manual'],aiReviewLimit:5,archiveFocused:true,archiveDirectory});
   let run=scanner.start('manual');run=await waitFor(()=>{const current=store.scanRun(run.id);return ['completed','failed'].includes(current.status)?current:null;});
   assert.equal(run.status,'completed');assert.equal(run.calls.model,3);assert.equal(run.calls.submitter,2);assert.equal(run.calls.reviewer,1);assert.ok(run.calls.extract>=1);assert.equal(run.counts.suspicious,1);assert.equal(run.counts.approved,1);
-  const [item]=store.scanItems();assert.equal(item.kind,'web_extract');assert.equal(item.suspicious,true);assert.equal(item.triage.tier,'high');assert.equal(item.triage.provider,'dual_agent');assert.equal(item.triage.decision,'approve');assert.equal(item.agentAssessments.length,2);assert.deepEqual(item.triage.quotes,[quote]);assert.deepEqual(item.triage.patentProjectIds,[project.id]);assert.match(item.text,/X100 terminal receives RRC/);assert.match(item.url,/docs\.acme\.example/);
+  const [item]=store.scanItems();assert.equal(item.kind,'web_extract');assert.equal(item.suspicious,true);assert.equal(item.triage.tier,'high');assert.equal(item.triage.provider,'dual_agent');assert.equal(item.triage.decision,'approve');assert.equal(item.agentAssessments.length,2);assert.deepEqual(item.triage.quotes,[quote]);assert.deepEqual(item.triage.patentProjectIds,[selectedProjectId]);assert.match(item.text,/X100 terminal receives RRC/);assert.match(item.url,/docs\.acme\.example/);
   const archiveCatalog=JSON.parse(readFileSync(join(archiveDirectory,'catalog.json'),'utf8')),readable=readFileSync(join(archiveDirectory,archiveCatalog.documents[0].copies[0].directory,'00-疑似侵权线索说明.md'),'utf8');assert.match(readable,/双 Agent 通过/);assert.match(readable,/X100 terminal receives RRC/);assert.match(readable,/https:\/\/docs\.acme\.example/);
   const [evidence]=store.evidenceCases();assert.equal(evidence.scanItemId,item.id);assert.equal(evidence.snapshots[0].text,item.text);assert.equal(evidence.consensus.provider,'dual_agent');assert.equal(evidence.humanReview.status,'pending');assert.equal(evidence.assessments.length,2);assert.deepEqual(evidence.assessments.map(row=>row.provider),['deepseek','deepseek']);assert.deepEqual(evidence.assessments.map(row=>row.agentRole),['submitter','reviewer']);
 });
