@@ -1,0 +1,22 @@
+{
+  "name": "ai-patent-trace",
+  "version": "1.8.7",
+  "private": true,
+  "type": "module",
+  "description": "Local vector-indexed patent portfolio and external product-evidence screening workspace",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env --disable-warning=ExperimentalWarning server.mjs",
+    "test": "node --disable-warning=ExperimentalWarning --test tests/*.test.mjs",
+    "check": "node --check server.mjs && node --check public/app.js && node --check public/login.js && node --check public/public-readonly.js && node --check lib/scanner.mjs && node --check lib/scan-archive.mjs && node --check lib/public-evidence.mjs"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "sqlite-vec": "0.1.9"
+  },
+  "overrides": {
+    "uuid": "11.1.1"
+  }
+}

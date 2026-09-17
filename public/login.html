@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#171431">
+  <title>登录 · AI Patent Trace</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/login.css">
+  <link rel="stylesheet" href="/font.css">
+  <script type="module" src="/login.js"></script>
+</head>
+<body>
+  <main class="login-shell">
+    <section class="login-intro" aria-label="AI Patent Trace 介绍">
+      <a class="login-brand" href="/login"><span class="brand-mark">AI</span><span>AI PATENT TRACE<small>专利证据智能工作台</small></span></a>
+      <div class="intro-copy">
+        <span class="eyebrow">TEAM EVIDENCE WORKSPACE</span>
+        <h1>从专利资产出发，<br>追踪产品公开证据。</h1>
+        <p>公司专利库 · 目标厂商监测 · 双 Agent 审查 · 人工法律复核</p>
+      </div>
+      <div class="security-note"><span>✓</span><p><strong>受保护的团队工作区</strong><br>登录后可上传专利、维护线索并运行扫描。API 密钥不会发送到浏览器。</p></div>
+      <div class="trace-art" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+    </section>
+    <section class="login-panel">
+      <div class="login-card">
+        <span class="eyebrow">WELCOME BACK</span>
+        <h2>登录团队工作区</h2>
+        <p class="form-intro">使用管理员统一分配的团队用户名和密码。</p>
+        <form id="login-form">
+          <label><span>用户名</span><input name="username" autocomplete="username" maxlength="100" autofocus required placeholder="请输入团队用户名"></label>
+          <label><span>密码</span><span class="password-field"><input name="password" type="password" autocomplete="current-password" maxlength="300" required placeholder="请输入访问密码"><button id="toggle-password" type="button" aria-label="显示密码">显示</button></span></label>
+          <p id="login-error" class="login-error" role="alert" aria-live="polite"></p>
+          <button class="login-button" type="submit"><span>进入工作区</span><span aria-hidden="true">→</span></button>
+        </form>
+        <p class="cost-note"><strong>费用提醒</strong>：进入工作区不会产生费用；只有确认启动双 Agent 或联网搜索时才会消耗已配置的 API 额度。</p>
+      </div>
+      <footer>AI Patent Trace · Internal Investigation Workspace</footer>
+    </section>
+  </main>
+</body>
+</html>

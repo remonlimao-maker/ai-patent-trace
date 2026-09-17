@@ -1,0 +1,534 @@
+import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { readFile, stat } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
+import { join, dirname, basename } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { hostname as systemHostname, networkInterfaces } from 'node:os';
+import { Store } from './lib/store.mjs';
+import { Agent } from './lib/agent.mjs';
+import { createDemo } from './lib/demo.mjs';
+import { AppError, id, now, normalize, required, safeURL, source, newProject, newEvidenceDocument, claimSetCandidates, splitPatentClaims, validateClaims, productSummary, STATUSES, archiveMappings, targetCompany, matchTargetCompany, companyKey, resetClaimsApproval } from './lib/domain.mjs';
+import { settingsManager, loadEnv, MODEL_PROVIDERS } from './lib/settings.mjs';
+import { importDocument, extractPDFText, fileBytes, parsePatentWorkbook } from './lib/importer.mjs';
+import { markdownReport, csvReport } from './lib/report.mjs';
+import { ModelClient, SearchClient, obj, str, postJSON, verifyModelConnection } from './lib/providers.mjs';
+import { hybridScreenEvidence, indexPatent, rebuildPatentVectors } from './lib/vector.mjs';
+import { extractClaims, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from './lib/patent-import.mjs';
+import { Scanner } from './lib/scanner.mjs';
+import { scanArchiveRoot } from './lib/scan-archive.mjs';
+import { evidenceCaseSummary, recordHumanReview, syncEvidenceCase } from './lib/evidence-case.mjs';
+import { archiveEvidenceCase, archiveEvidenceDocument, evidenceLibrarySummary, rebuildEvidenceLibrary } from './lib/evidence-library.mjs';
+import { publicEvidenceFeed, setEvidencePublication } from './lib/public-evidence.mjs';
+
+const ROOT=dirname(fileURLToPath(import.meta.url));
+loadEnv(ROOT);
+
+function assertUniqueCompany(scope,candidate,excludeId='') {
+  const keys=new Set([candidate.name,...candidate.aliases].map(companyKey).filter(Boolean));
+  const conflict=scope.targetCompanies.find(company=>company.id!==excludeId && [company.name,...(company.aliases || [])].some(name=>keys.has(companyKey(name))));
+  if(conflict)throw new AppError(`“${conflict.name}”已使用相同的正式名称或别名`);
+}
+
+function hostnameFrom(value){
+  try{return new URL(`http://${String(value || '')}`).hostname.replace(/^\[|\]$/g,'').toLocaleLowerCase();}catch{return '';}
+}
+
+function constantTimeEqual(left,right){
+  const digest=value=>createHash('sha256').update(String(value)).digest();
+  return timingSafeEqual(digest(left),digest(right));
+}
+
+function cookiesFrom(header=''){
+  return Object.fromEntries(String(header).split(';').map(part=>part.trim()).filter(Boolean).map(part=>{const separator=part.indexOf('='),value=separator<0?'':part.slice(separator+1);let decoded=value;try{decoded=decodeURIComponent(value);}catch{/* Ignore malformed escaping in an unrelated browser cookie. */}return separator<0?[part,'']:[part.slice(0,separator),decoded];}));
+}
+
+async function downloadScanArchive(res,directory){
+  const root=scanArchiveRoot(directory);let information;
+  try{information=await stat(root);}catch{throw new AppError('扫描归档目录尚未生成，请先启用归档并运行扫描',404);}
+  if(!information.isDirectory())throw new AppError('扫描归档路径不是文件夹',409);
+  const child=spawn('tar',['-czf','-','--',basename(root)],{cwd:dirname(root),stdio:['ignore','pipe','pipe']});let diagnostic='';
+  child.stderr.on('data',chunk=>{diagnostic=(diagnostic+chunk.toString()).slice(-2000);});
+  const completed=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',code=>code===0?resolve():reject(new Error(diagnostic || `tar exited with ${code}`)));});
+  const stamp=new Date().toISOString().slice(0,10);
+  res.writeHead(200,{'Content-Type':'application/gzip','Content-Disposition':`attachment; filename="AI-Patent-Trace-scan-archive-${stamp}.tar.gz"`});
+  await Promise.all([pipeline(child.stdout,res),completed]);
+}
+
+export function createApp(options={}) {
+  const directory=options.directory || join(ROOT,'data');
+  const allowedHostnames=new Set(['127.0.0.1','localhost',...(options.allowedHostnames || [])].map(value=>String(value).toLocaleLowerCase()).filter(Boolean)),accessUsername=String(options.accessUsername || 'team'),accessPassword=String(options.accessPassword || ''),publicAdmin=Boolean(options.publicAdmin),authRequired=Boolean(accessPassword && !publicAdmin),authSessions=new Map(),loginAttempts=new Map(),sessionHours=Math.min(168,Math.max(1,Number(options.sessionHours) || 12));
+  const store=new Store(directory), settings=settingsManager(directory);
+  const testModelConnection=options.testModelConnection || verifyModelConnection;
+  if(options.seed!==false && !store.projects().length)store.saveProject(createDemo());
+  // Upgrade only bundled demo content; preserve its previous state in the local archive.
+  if(options.seed!==false)for(const old of store.projects().filter(p=>p.isDemo && p.demoVersion!==2)){
+    const replacement=createDemo();replacement.id=old.id;replacement.createdAt=old.createdAt;
+    replacement.mappingHistory=[...(old.mappingHistory || []),{archivedAt:now(),reason:'切换为无线通信演示',claims:old.claims,mappings:old.mappings,products:old.products}];
+    store.saveProject(replacement);
+  }
+  for(const project of store.projects())indexPatent(store,project);
+  let scanner;const agent=new Agent(store,settings.get,{...(options.agentOptions || {}),canStart:()=>!scanner?.busy()});
+  scanner=new Scanner(store,settings.get,{...(options.scannerOptions || {}),canStart:()=>agent.controllers.size===0});
+  for(const item of store.scanItems())if(item.suspicious)syncEvidenceCase(store,item);
+  const token=randomBytes(32).toString('hex');
+  const claimProgress=p=>{let total,error='',claimSets=[];try{const candidates=claimSetCandidates(p.claimText);if(candidates.length>1){claimSets=candidates.map(({id,label,language,count,preview,kind,note})=>({id,label,language,count,preview,kind,note}));return {completed:p.claims.length,total:0,complete:false,error:'',needsSelection:true,claimSets};}total=splitPatentClaims(p.claimText).length;}catch(cause){total=p.claims.length;error=cause instanceof AppError?cause.message:'没有识别出可拆解的权利要求，请检查导入内容';}return {completed:p.claims.length,total,complete:Boolean(total && p.claims.length===total),error,needsSelection:false,claimSets};};
+  const preparedClaimInput=value=>{
+    const original=required(value,'权利要求原文'),direct=prepareClaimText(original),isolated=extractClaims(original),prepared=prepareClaimText(isolated.text || direct.text);
+    if(prepared.badCharacterCount)throw new AppError(`权利要求中发现 ${prepared.badCharacterCount} 个乱码字符。请从专利数据库的“权利要求”章节重新复制后再导入`);
+    if(!prepared.hasNumberedClaims || !prepared.count)throw new AppError('没有识别到从“1.”或“1、”开始的完整权利要求。请只复制“权利要求”章节，并从第 1 项开始');
+    if(prepared.text.length>60000)throw new AppError('权利要求超过 60,000 字符，请确认没有混入说明书、摘要或外文重复文本');
+    return {...prepared,original,changed:prepared.text!==original,removedLines:direct.removedLines+prepared.removedLines,removedCharacters:direct.removedCharacters+prepared.removedCharacters};
+  };
+  const enrich=p=>({...p,claimProgress:claimProgress(p),products:p.products.map(x=>({...x,summary:productSummary(p,x)})),runs:store.runs(p.id)});
+  const classifyDocument=(document,scope=store.scope())=>{
+    const company=scope.targetCompanies.find(item=>item.id===document.targetCompanyId) || matchTargetCompany(document.company,scope.targetCompanies);
+    document.targetCompanyId=company?.id || null;document.inScope=Boolean(company && company.status==='active');return document;
+  };
+  const hydrateEvidenceDocument=document=>{
+    if(document.text || !document.scanItemId)return document;
+    try{return {...document,text:store.scanItem(document.scanItemId).text};}
+    catch{throw new AppError('关联的扫描正文快照不存在，请检查扫描审计记录',409);}
+  };
+  const saveEvidenceDocument=document=>{
+    const stored={...document};if(stored.scanItemId)delete stored.text;
+    const saved=store.saveEvidenceDocument(stored);archiveEvidenceDocument(store,hydrateEvidenceDocument(saved));return saved;
+  };
+  const migrateLegacyScanReferences=()=>{
+    const scans=store.scanItems();
+    for(const document of store.evidenceDocuments()){
+      if(document.scanItemId || document.fileId || !document.sha256 || !document.url)continue;
+      const scan=scans.find(item=>item.status==='promoted' && item.sha256===document.sha256 && item.url===document.url);if(!scan)continue;
+      document.scanItemId=scan.id;document.textSource='scan_item';document.intakeStatus ||= document.attachments?.length?'accepted':'pending';document.intakeHistory ||= [];document.legacyScanLinkedAt=now();saveEvidenceDocument(document);
+    }
+  };
+  const relinkDocuments=()=>{const scope=store.scope();for(const document of store.evidenceDocuments()){
+    const before=`${document.targetCompanyId || ''}:${Boolean(document.inScope)}`;classifyDocument(document,scope);
+    if(before!==`${document.targetCompanyId || ''}:${Boolean(document.inScope)}`)saveEvidenceDocument(document);
+  }};
+  migrateLegacyScanReferences();relinkDocuments();
+  rebuildEvidenceLibrary(store);
+  const evidenceList=()=>store.evidenceDocuments().map(stored=>{const document=hydrateEvidenceDocument(stored);classifyDocument(document);const {text,...summary}=document;return {...summary,intakeStatus:document.intakeStatus || (document.attachments?.length?'accepted':'pending'),textPreview:text.slice(0,500)};});
+  const patentImportContext=()=>{
+    const patentNumbers=new Set(),fileHashes=new Set(),spreadsheetRows=new Set();
+    for(const project of store.projects().filter(project=>!project.isDemo)){
+      if(project.patentNumber)patentNumbers.add(patentKey(project.patentNumber));
+      if(project.fileId)try{const hash=store.file(project.fileId).sha256;if(project.importSource?.mode==='excel')spreadsheetRows.add(`${hash}:${project.importSource.sheetName}:${project.importSource.rowNumber}`);else fileHashes.add(hash);}catch{/* Legacy projects may reference a removed file. */}
+    }
+    return {patentNumbers,fileHashes,spreadsheetRows};
+  };
+  const rescreenPortfolio=()=>{const projects=store.projects();for(const stored of store.evidenceDocuments()){const document=hydrateEvidenceDocument(stored);document.screening=hybridScreenEvidence(store,document,projects);saveEvidenceDocument(document);}};
+  const rescreenDiscoveries=()=>{const projects=store.projects();for(const item of store.scanItems()){item.screening=hybridScreenEvidence(store,item,projects);item.triage=null;item.suspicious=false;store.saveScanItem(item);syncEvidenceCase(store,item);}};
+  const monitoring=()=>{
+    const config=scanner.config(),allItems=store.scanItems(),items=allItems.filter(item=>item.evidenceQuality?.accepted!==false).map(({text,...item})=>({...item,textPreview:text.slice(0,500)})),runs=store.scanRuns().slice(0,30);
+    return {config,items,runs,activeRun:runs.find(run=>['queued','running','cancelling'].includes(run.status)) || null,stats:{total:items.length,new:items.filter(item=>item.status==='new').length,
+      suspicious:items.filter(item=>item.suspicious).length,high:items.filter(item=>item.triage?.tier==='high').length,aiReviewed:items.filter(item=>item.triage && item.triage.provider!=='local').length,
+      targeted:items.filter(item=>item.lane==='targeted').length,broad:items.filter(item=>item.lane==='broad').length,inScope:items.filter(item=>item.inScope).length,
+      focused:items.filter(item=>item.evidenceQuality?.accepted).length,official:items.filter(item=>item.evidenceQuality?.official).length,filtered:allItems.length-items.length}};
+  };
+  const reviewCases=()=>{
+    const cases=store.evidenceCases().map(evidenceCaseSummary),statuses=cases.map(item=>item.humanReview.status);
+    return {cases,library:evidenceLibrarySummary(store),stats:{total:cases.length,pending:statuses.filter(value=>value==='pending').length,inReview:statuses.filter(value=>['in_review','needs_evidence','escalated'].includes(value)).length,
+      closed:statuses.filter(value=>value==='closed').length,expertOpinions:cases.filter(item=>item.humanReview.conclusion==='infringement_opinion').length}};
+  };
+  const portfolio=()=>{
+    const projects=store.projects(), scope=store.scope();
+    const patents=projects.map(p=>({id:p.id,title:p.title,patentNumber:p.patentNumber,jurisdiction:p.jurisdiction,patentType:p.patentType,technicalFocus:p.technicalFocus,
+      legalStatus:p.legalStatus,claimsApproved:p.claimsApproved,claimsApprovedAt:p.claimsApprovedAt || null,claimsApprovedBy:p.claimsApprovedBy || '',isDemo:p.isDemo,featureCount:p.claims.reduce((n,c)=>n+c.features.length,0),claimCount:p.claims.length,claimProgress:claimProgress(p),productCount:p.products.length,updatedAt:p.updatedAt}));
+    const targets=projects.flatMap(p=>p.products.map(product=>{const summary=productSummary(p,product), company=scope.targetCompanies.find(item=>item.id===product.targetCompanyId) || matchTargetCompany(product.company,scope.targetCompanies);return {projectId:p.id,patentTitle:p.title,patentNumber:p.patentNumber,isDemo:p.isDemo,
+      productId:product.id,company:product.company,name:product.name,model:product.model,version:product.version,market:product.market,identityStatus:product.identityStatus,
+      sourceCount:product.sources.length,targetCompanyId:company?.id || null,inScope:Boolean(company && company.status==='active'),scopePriority:company?.priority || null,...summary};})).sort((a,b)=>Number(b.priority==='priority')-Number(a.priority==='priority') || b.coverage-a.coverage);
+    return {patents,documents:evidenceList(),targets,scope,vector:store.vectorStatus()};
+  };
+  const json=(res,data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
+  const sessionCookieName='patent_trace_session';
+  const clientAddress=req=>String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown').split(',')[0].trim();
+  const pruneAuthState=(timestamp=Date.now())=>{for(const [sessionId,value] of authSessions)if(value.expiresAt<=timestamp)authSessions.delete(sessionId);for(const [address,value] of loginAttempts)if(value.resetAt<=timestamp)loginAttempts.delete(address);};
+  const assertScannerIdle=()=>{if(scanner.busy())throw new AppError('公开扫描正在运行；为避免覆盖同事的数据，请等待完成或先停止扫描',409);};
+  const authenticatedSession=req=>{
+    if(!authRequired)return null;
+    const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName],session=sessionId && authSessions.get(sessionId);
+    if(!session || session.expiresAt<=Date.now()){if(sessionId)authSessions.delete(sessionId);return null;}return session;
+  };
+  const cookieHeader=(req,value,maxAge)=>{
+    const secure=String(req.headers['x-forwarded-proto'] || '').toLocaleLowerCase()==='https';
+    return `${sessionCookieName}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure?'; Secure':''}`;
+  };
+  const body=async req=>{
+    if(!req.headers['content-type']?.startsWith('application/json'))throw new AppError('需要 JSON 请求',415);
+    let size=0;const chunks=[];
+    for await(const chunk of req){size+=chunk.length;if(size>8*1024*1024)throw new AppError('请求超过 8 MB 上限',413);chunks.push(chunk);}
+    try{const parsed=JSON.parse(Buffer.concat(chunks).toString());if(!parsed || typeof parsed!=='object' || Array.isArray(parsed))throw new Error();return parsed;}catch{throw new AppError('JSON 格式无效');}
+  };
+  const assertProjectVersion=(req,project)=>{const expected=String(req.headers['x-project-version'] || '');if(expected && expected!==project.updatedAt)throw new AppError('该专利已被其他同事更新。请刷新页面，确认最新内容后再保存',409);};
+  const server=http.createServer(async(req,res)=>{
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','no-referrer');
+    res.setHeader('Cache-Control','no-store');
+    res.setHeader('X-Frame-Options','DENY');
+    res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'");
+    try {
+      const requestHostname=hostnameFrom(req.headers.host);
+      if(!allowedHostnames.has(requestHostname))throw new AppError('拒绝未知主机访问',403);
+      const origin=req.headers.origin;
+      if(origin){let originUrl;try{originUrl=new URL(origin);}catch{throw new AppError('拒绝跨站请求',403);}
+        if(!['http:','https:'].includes(originUrl.protocol) || !allowedHostnames.has(originUrl.hostname.toLocaleLowerCase()))throw new AppError('拒绝跨站请求',403);
+      }
+      const url=new URL(req.url,'http://localhost'), path=url.pathname;
+      if(req.method==='POST' && path==='/api/auth/login'){
+        if(!authRequired)return json(res,{authenticated:true,username:accessUsername});
+        const address=clientAddress(req),timestamp=Date.now();pruneAuthState(timestamp);const previous=loginAttempts.get(address),attempt=previous && previous.resetAt>timestamp?previous:{count:0,resetAt:timestamp+15*60*1000};
+        if(attempt.count>=10)throw new AppError('登录尝试过多，请 15 分钟后再试',429);
+        const input=await body(req),valid=constantTimeEqual(input.username,accessUsername) && constantTimeEqual(input.password,accessPassword);
+        if(!valid){attempt.count+=1;loginAttempts.set(address,attempt);throw new AppError(`用户名或密码不正确，还可尝试 ${Math.max(0,10-attempt.count)} 次`,401);}
+        loginAttempts.delete(address);const sessionId=randomBytes(32).toString('hex'),maxAge=Math.round(sessionHours*60*60),expiresAt=timestamp+maxAge*1000;authSessions.set(sessionId,{username:accessUsername,createdAt:timestamp,expiresAt});
+        res.setHeader('Set-Cookie',cookieHeader(req,sessionId,maxAge));return json(res,{authenticated:true,username:accessUsername});
+      }
+      if((publicAdmin || authRequired) && req.method==='GET' && ['/public','/public/'].includes(path)){res.writeHead(302,{Location:'/'});return res.end();}
+      const session=authenticatedSession(req),loginAsset=req.method==='GET' && ['/login','/login/','/login.js','/login.css','/font.css','/favicon.svg'].includes(path);
+      if(authRequired && !session && !loginAsset){
+        if(path.startsWith('/api/'))throw new AppError('登录已过期，请重新登录',401);
+        const next=`${path}${url.search}`;res.writeHead(302,{Location:`/login?next=${encodeURIComponent(next)}`});return res.end();
+      }
+      if(authRequired && session && req.method==='GET' && ['/login','/login/'].includes(path)){res.writeHead(302,{Location:'/'});return res.end();}
+      if(!['GET','POST','PATCH'].includes(req.method))throw new AppError('不支持此请求方法',405);
+      if(req.method!=='GET'){
+        const given=Buffer.from(String(req.headers['x-app-token'] || ''));
+        const expected=Buffer.from(token);
+        if(given.length!==expected.length || !timingSafeEqual(given,expected))throw new AppError('会话已更新，请刷新页面',403);
+      }
+      if(req.method==='GET' && path==='/api/public/evidence')return json(res,publicEvidenceFeed(store.evidenceCases()));
+      if(req.method==='POST' && path==='/api/auth/logout'){
+        const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
+      }
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.8.7',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
+      if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
+      if(req.method==='GET' && path==='/api/monitoring/archive')return downloadScanArchive(res,scanner.config().archiveDirectory);
+      if(req.method==='GET' && path==='/api/review-cases')return json(res,reviewCases());
+      const reviewCaseMatch=path.match(/^\/api\/review-cases\/([a-f0-9-]+)$/);
+      if(reviewCaseMatch){
+        const evidence=store.evidenceCase(reviewCaseMatch[1]);
+        if(req.method==='GET'){let scanStatus='unknown';try{scanStatus=store.scanItem(evidence.scanItemId).status;}catch{/* The immutable evidence package remains readable if the source index is unavailable. */}return json(res,{...evidence,scanStatus});}
+        if(req.method==='PATCH'){const input=await body(req),current=store.evidenceCase(reviewCaseMatch[1]),saved=store.saveEvidenceCase(recordHumanReview(current,input));archiveEvidenceCase(store,saved);return json(res,saved);}
+      }
+      const publicationMatch=path.match(/^\/api\/review-cases\/([a-f0-9-]+)\/publication$/);
+      if(req.method==='PATCH' && publicationMatch){const input=await body(req),evidence=store.evidenceCase(publicationMatch[1]),saved=store.saveEvidenceCase(setEvidencePublication(evidence,input));archiveEvidenceCase(store,saved);return json(res,evidenceCaseSummary(saved));}
+      if(req.method==='PATCH' && path==='/api/monitoring/config')return json(res,scanner.saveConfig(await body(req)));
+      if(req.method==='POST' && path==='/api/monitoring/runs'){await body(req);return json(res,scanner.start('manual'),202);}
+      const scanRunMatch=path.match(/^\/api\/monitoring\/runs\/([a-f0-9-]+)(\/cancel)?$/);
+      if(scanRunMatch){if(req.method==='GET')return json(res,store.scanRun(scanRunMatch[1]));if(req.method==='POST' && scanRunMatch[2]){await body(req);return json(res,scanner.cancel(scanRunMatch[1]));}}
+      const scanItemMatch=path.match(/^\/api\/monitoring\/items\/([a-f0-9-]+)$/);
+      if(scanItemMatch){const item=store.scanItem(scanItemMatch[1]);if(req.method==='GET')return json(res,item);if(req.method==='PATCH'){
+        const input=await body(req),current=store.scanItem(scanItemMatch[1]);if(!['new','reviewed','ignored','promoted'].includes(input.status))throw new AppError('扫描发现状态无效');current.status=input.status;return json(res,store.saveScanItem(current));
+      }}
+      if(req.method==='GET' && path==='/api/scope')return json(res,store.scope());
+      if(req.method==='POST' && path==='/api/scope/companies'){
+        const input=await body(req);assertScannerIdle();const scope=store.scope();if(scope.targetCompanies.length>=100)throw new AppError('目标厂商已达到 100 家上限');
+        const company=targetCompany(input);assertUniqueCompany(scope,company);scope.targetCompanies.push(company);store.saveScope(scope);relinkDocuments();return json(res,company,201);
+      }
+      const companyMatch=path.match(/^\/api\/scope\/companies\/([a-f0-9-]+)$/);
+      if(req.method==='PATCH' && companyMatch){
+        const input=await body(req);assertScannerIdle();const scope=store.scope(), index=scope.targetCompanies.findIndex(item=>item.id===companyMatch[1]);
+        if(index<0)throw new AppError('目标厂商不存在',404);
+        const company=targetCompany(input,scope.targetCompanies[index]);assertUniqueCompany(scope,company,company.id);scope.targetCompanies[index]=company;store.saveScope(scope);relinkDocuments();return json(res,company);
+      }
+      if(req.method==='GET' && path==='/api/vector/status')return json(res,store.vectorStatus());
+      if(req.method==='POST' && path==='/api/vector/rebuild'){await body(req);assertScannerIdle();const result=rebuildPatentVectors(store,store.projects());rescreenPortfolio();rescreenDiscoveries();return json(res,result);}
+      if(req.method==='GET' && path==='/api/evidence-library')return json(res,evidenceLibrarySummary(store));
+      if(req.method==='POST' && path==='/api/evidence-library/rebuild'){await body(req);return json(res,rebuildEvidenceLibrary(store));}
+      if(req.method==='GET' && path==='/api/evidence')return json(res,{documents:evidenceList()});
+      if(req.method==='POST' && path==='/api/evidence/rescreen'){await body(req);const documents=store.evidenceDocuments().length;rescreenPortfolio();return json(res,{documents});}
+      if(req.method==='POST' && path==='/api/evidence'){
+        const input=await body(req);
+        let scanItem=null,existingScanDocument=null;if(input.scanItemId){
+          scanItem=store.scanItem(input.scanItemId);existingScanDocument=store.evidenceDocuments().find(document=>document.scanItemId===scanItem.id) || null;
+          if(existingScanDocument && existingScanDocument.intakeStatus!=='returned')throw new AppError('这条扫描资料已进入待核实线索',409);
+          input.text=scanItem.text;input.url=scanItem.url;input.title=input.title || scanItem.title;input.fileId=null;
+        } else if(input.fileId)store.file(input.fileId);
+        if(!existingScanDocument && store.evidenceDocuments().length>=1000)throw new AppError('待核实线索已达到 1000 份上限，请先处理或归档旧资料');
+        const scope=store.scope(), selected=input.targetCompanyId && scope.targetCompanies.find(item=>item.id===input.targetCompanyId);
+        if(input.targetCompanyId && !selected)throw new AppError('所选目标厂商不存在，请刷新后重试');
+        if(selected)input.company=selected.name;
+        const document=classifyDocument(newEvidenceDocument(input),scope);if(scanItem){document.scanItemId=scanItem.id;document.textSource='scan_item';}
+        if(existingScanDocument){document.id=existingScanDocument.id;document.createdAt=existingScanDocument.createdAt;document.intakeHistory=[...(existingScanDocument.intakeHistory || []),{from:'returned',to:'pending',changedAt:now(),source:'human'}];}
+        document.screening=hybridScreenEvidence(store,document,store.projects());const saved=saveEvidenceDocument(document);
+        if(scanItem){scanItem.status='promoted';store.saveScanItem(scanItem);}return json(res,hydrateEvidenceDocument(saved),existingScanDocument?200:201);
+      }
+      const evidenceMatch=path.match(/^\/api\/evidence\/([a-f0-9-]+)(?:\/(rescreen|attach))?$/);
+      if(evidenceMatch){
+        const stored=store.evidenceDocument(evidenceMatch[1]), document=hydrateEvidenceDocument(stored), action=evidenceMatch[2] || '';
+        if(req.method==='GET' && !action)return json(res,classifyDocument(document));
+        if(req.method==='PATCH' && !action){
+          const input=await body(req),current=hydrateEvidenceDocument(store.evidenceDocument(evidenceMatch[1])),status=String(input.intakeStatus || '');if(!['pending','deferred','excluded','returned'].includes(status))throw new AppError('待核实线索状态无效');
+          if(status==='returned'){
+            if(!current.scanItemId)throw new AppError('人工导入资料没有原始公开扫描记录，不能退回');
+            if(current.attachments?.length || current.intakeStatus==='accepted')throw new AppError('已关联目标管线的资料不能直接退回；请保留现有调查记录');
+            const scanItem=store.scanItem(current.scanItemId);scanItem.status='reviewed';store.saveScanItem(scanItem);
+          }
+          const previous=current.intakeStatus || (current.attachments?.length?'accepted':'pending');if(previous!==status){current.intakeHistory ||= [];current.intakeHistory.push({from:previous,to:status,changedAt:now(),source:'human'});current.intakeStatus=status;}
+          const saved=saveEvidenceDocument(current);return json(res,hydrateEvidenceDocument(saved));
+        }
+        if(req.method==='POST' && action==='rescreen'){
+          await body(req);const current=hydrateEvidenceDocument(store.evidenceDocument(evidenceMatch[1]));current.screening=hybridScreenEvidence(store,current,store.projects());const saved=saveEvidenceDocument(current);return json(res,hydrateEvidenceDocument(saved));
+        }
+        if(req.method==='POST' && action==='attach'){
+          const input=await body(req), current=hydrateEvidenceDocument(store.evidenceDocument(evidenceMatch[1])), project=store.project(input.projectId);
+          if(project.isDemo)throw new AppError('演示专利不能接收真实外部资料');
+          store.assertIdle(project.id);current.attachments ||= [];current.screening ||= [];
+          if(current.attachments.some(x=>x.projectId===project.id))throw new AppError('这份资料已经关联到该专利资产');
+          let product=project.products.find(x=>normalize(x.company)===normalize(current.company) && normalize(x.model)===normalize(current.model));
+          const evidence=source({title:current.title,text:current.text,url:current.url,locator:current.locator,fileId:current.fileId,documentType:current.documentType,evidenceDocumentId:current.id});
+          if(product){
+            if(product.sources.length>=8)throw new AppError('这款产品已达到 8 份资料上限');
+            if(current.targetCompanyId)product.targetCompanyId=current.targetCompanyId;
+            product.sources.push(evidence);archiveMappings(project,'从待核实线索补充证据',product.id);
+          } else {
+            if(project.products.length>=6)throw new AppError('该专利已达到 6 款目标产品上限，请拆分调查范围');
+            product={id:id(),name:current.productName,company:current.company,targetCompanyId:current.targetCompanyId || null,model:current.model,version:current.version,market:current.market,url:current.url,
+              identityStatus:'unverified',sources:[evidence],createdAt:now()};project.products.push(product);
+          }
+          store.saveProject(project);current.attachments.push({projectId:project.id,productId:product.id,attachedAt:now()});
+          const screening=current.screening.find(row=>row.projectId===project.id);
+          if(screening)screening.status='attached';
+          else current.screening.push({projectId:project.id,patentNumber:project.patentNumber,title:project.title,score:0,matchedFeatures:0,
+            totalFeatures:project.claims.flatMap(claim=>claim.features).length,matchedFeatureIds:[],signals:[],status:'attached',screenedAt:now()});
+          const previous=current.intakeStatus || 'pending';current.intakeStatus='accepted';current.intakeHistory ||= [];if(previous!=='accepted')current.intakeHistory.push({from:previous,to:'accepted',changedAt:now(),source:'patent_attachment',projectId:project.id,productId:product.id});
+          const saved=saveEvidenceDocument(current);return json(res,{document:hydrateEvidenceDocument(saved),projectId:project.id,productId:product.id});
+        }
+      }
+      if(req.method==='GET' && path==='/api/projects')return json(res,{projects:store.projects().map(p=>({id:p.id,title:p.title,patentNumber:p.patentNumber,jurisdiction:p.jurisdiction,isDemo:p.isDemo,updatedAt:p.updatedAt,productCount:p.products.length,featureCount:p.claims.reduce((n,c)=>n+c.features.length,0),claimProgress:claimProgress(p),sourceCount:p.products.reduce((n,x)=>n+x.sources.length,0)}))});
+      if(req.method==='POST' && path==='/api/projects/batch/preview'){
+        const input=await body(req);if(!Array.isArray(input.items) || !input.items.length || input.items.length>20)throw new AppError('每批请选择 1–20 份专利文件');
+        const context=patentImportContext(),rows=[];
+        for(const item of input.items){
+          const file=store.file(item.fileId);
+          if(item.spreadsheet){
+            if(file.type!=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')throw new AppError(`${file.name} 不是 XLSX 文件`);
+            const workbook=await parsePatentWorkbook(await fileBytes(directory,file.id));
+            for(const sourceRow of workbook.rows){
+              const rowKey=`${file.sha256}:${sourceRow.sheetName}:${sourceRow.rowNumber}`;
+              const row=inspectPatentSpreadsheetRow({...sourceRow,file,fileDuplicate:context.spreadsheetRows.has(rowKey)},context);rows.push(row);
+              if(row.patentNumber)context.patentNumbers.add(patentKey(row.patentNumber));if(rows.length>200)throw new AppError('每批最多预览 200 件专利');
+            }
+          }else{
+            if(typeof item.text!=='string' || !item.text.trim())throw new AppError(`${file.name} 没有可识别文字`);
+            const row=inspectPatentDocument({file,text:item.text},context);rows.push(row);context.fileHashes.add(file.sha256);if(row.patentNumber)context.patentNumbers.add(patentKey(row.patentNumber));
+          }
+        }
+        return json(res,{rows});
+      }
+      if(req.method==='POST' && path==='/api/projects/batch'){
+        const input=await body(req);if(!Array.isArray(input.items) || !input.items.length || input.items.length>200)throw new AppError('每批请选择 1–200 件待导入专利');
+        if(store.projects().filter(project=>!project.isDemo).length+input.items.length>5000)throw new AppError('专利资产库已达到 5,000 件上限');
+        const context=patentImportContext(),prepared=[],batchFiles=new Map();
+        for(const item of input.items){
+          const file=store.file(item.fileId),number=String(item.patentNumber || '').trim(),numberKey=patentKey(number),isExcel=file.type==='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+          if(!isExcel && context.fileHashes.has(file.sha256))throw new AppError(`${file.name} 与资产库中的文件重复`);
+          const previousFile=batchFiles.get(file.sha256);if(previousFile && (previousFile!==file.id || !isExcel))throw new AppError(`${file.name} 在本批中重复`);batchFiles.set(file.sha256,file.id);
+          const rowNumber=Number(item.rowNumber),sheetName=String(item.sheetName || '').trim().slice(0,100);
+          if(isExcel){if(!sheetName || !Number.isInteger(rowNumber) || rowNumber<1 || rowNumber>5000)throw new AppError(`${file.name} 的工作表行无效`);const rowKey=`${file.sha256}:${sheetName}:${rowNumber}`;if(context.spreadsheetRows.has(rowKey))throw new AppError(`${file.name} 的工作表行已导入`);context.spreadsheetRows.add(rowKey);}
+          if(numberKey && context.patentNumbers.has(numberKey))throw new AppError(`专利号 ${number} 已在资产库中`);
+          const preparedClaims=preparedClaimInput(item.claimText),project=newProject({title:item.title,patentNumber:number,jurisdiction:item.jurisdiction || '中国',patentType:item.patentType || 'invention',technicalFocus:item.technicalFocus || '待分类',claimText:preparedClaims.text,fileId:file.id});
+          project.importSource={mode:isExcel?'excel':'claims_file',claimOnly:true,fileName:file.name,fileSha256:file.sha256,claimCount:preparedClaims.count,rawCharacters:item.claimImportStats?.rawCharacters || preparedClaims.original.length,storedCharacters:preparedClaims.text.length,removedLines:item.claimImportStats?.removedLines || preparedClaims.removedLines,removedCharacters:item.claimImportStats?.removedCharacters || preparedClaims.removedCharacters,...(isExcel?{sheetName,rowNumber}:{}),importedAt:now()};prepared.push(project);if(!isExcel)context.fileHashes.add(file.sha256);if(numberKey)context.patentNumbers.add(numberKey);
+        }
+        // Re-check against the current database immediately before the
+        // synchronous commit. Two coworkers may have previewed the same files
+        // at the same time; a stale preview must not create duplicate assets.
+        const latest=patentImportContext();
+        for(const project of prepared){
+          const file=store.file(project.fileId),numberKey=patentKey(project.patentNumber),isExcel=project.importSource.mode==='excel';
+          if(numberKey && latest.patentNumbers.has(numberKey))throw new AppError(`专利号 ${project.patentNumber} 已在资产库中`);
+          if(isExcel){const rowKey=`${file.sha256}:${project.importSource.sheetName}:${project.importSource.rowNumber}`;if(latest.spreadsheetRows.has(rowKey))throw new AppError(`${file.name} 的工作表行已导入`);latest.spreadsheetRows.add(rowKey);}
+          else {if(latest.fileHashes.has(file.sha256))throw new AppError(`${file.name} 与资产库中的文件重复`);latest.fileHashes.add(file.sha256);}
+          if(numberKey)latest.patentNumbers.add(numberKey);
+        }
+        for(const project of prepared){store.saveProject(project);indexPatent(store,project);}
+        return json(res,{created:prepared.map(project=>({id:project.id,title:project.title,patentNumber:project.patentNumber,fileName:project.importSource.fileName}))},201);
+      }
+      if(req.method==='POST' && path==='/api/projects'){
+        const input=await body(req);if(input.fileId)store.file(input.fileId);const preparedClaims=preparedClaimInput(input.claimText),sourceUrl=safeURL(input.claimSourceUrl);
+        const project=newProject({...input,claimText:preparedClaims.text}),context=patentImportContext(),numberKey=patentKey(project.patentNumber);if(numberKey && context.patentNumbers.has(numberKey))throw new AppError(`专利号 ${project.patentNumber} 已在资产库中`);
+        if(project.fileId && context.fileHashes.has(store.file(project.fileId).sha256))throw new AppError('这份专利文件已在资产库中');
+        if(preparedClaims.text!==preparedClaims.original)project.claimSourceText=preparedClaims.original;
+        project.importSource={mode:project.fileId?'claims_file':'manual_copy',claimOnly:true,sourceUrl,claimCount:preparedClaims.count,rawCharacters:preparedClaims.original.length,storedCharacters:preparedClaims.text.length,removedLines:preparedClaims.removedLines,removedCharacters:preparedClaims.removedCharacters,importedAt:now()};
+        return json(res,enrich(store.saveProject(project)),201);
+      }
+      if(req.method==='POST' && path==='/api/demo')return json(res,enrich(store.saveProject(createDemo())),201);
+      if(req.method==='GET' && path==='/api/settings')return json(res,settings.publicView());
+      if(req.method==='POST' && path==='/api/settings')return json(res,settings.save(await body(req)));
+      if(req.method==='POST' && path==='/api/settings/test-and-save'){
+        const input=await body(req),prepared=settings.prepareBatch([input]),candidate=prepared.configs[0];
+        await testModelConnection(candidate);
+        const view=settings.commitPrepared(prepared,[candidate.provider]);
+        return json(res,{message:`${MODEL_PROVIDERS[candidate.provider].label} 测试成功，已保存为可用配置`,verifiedAt:view.providerProfiles[candidate.provider].verifiedAt,settings:view});
+      }
+      if(req.method==='POST' && path==='/api/settings/test-agent-routing'){
+        const input=await body(req),profiles=Array.isArray(input.profiles)?input.profiles:[];
+        if(!profiles.length || profiles.length>2)throw new AppError('请提交初筛与复核 Agent 的配置');
+        const submitterProvider=String(input.submitterProvider || ''),reviewerProvider=String(input.reviewerProvider || '');
+        const unique=[];for(const profile of profiles){const provider=String(profile?.provider || '');if(!unique.some(item=>item.provider===provider))unique.push({...profile,submitterProvider,reviewerProvider,tavilyKey:input.tavilyKey || '',clearTavilyKey:input.clearTavilyKey===true});}
+        if(!unique.some(item=>item.provider===submitterProvider) || !unique.some(item=>item.provider===reviewerProvider))throw new AppError('双 Agent 配置与所选服务商不一致');
+        const prepared=settings.prepareBatch(unique),testable=prepared.configs.filter((_,index)=>unique[index].clearApiKey!==true);
+        await Promise.all(testable.map(testModelConnection));
+        const view=settings.commitPrepared(prepared,testable.map(config=>config.provider));
+        return json(res,{message:`双 Agent 配置已验证并保存；本次调用 ${testable.length} 次模型 API`,settings:view});
+      }
+      if(req.method==='POST' && path==='/api/settings/test'){
+        await body(req);
+        const current=settings.get();
+        await testModelConnection(current);
+        const view=settings.recordTest('model',current.provider);
+        return json(res,{message:'模型测试成功：接口、密钥和 JSON 输出均可用',verifiedAt:view.connectionTests.modelVerifiedAt});
+      }
+      if(req.method==='POST' && path==='/api/settings/test-search-and-save'){
+        const input=await body(req),prepared=settings.prepareBatch([input]),candidate=prepared.configs[0];
+        await new SearchClient(candidate.tavilyKey).search('AI Patent Trace connectivity test',{maxResults:1,searchDepth:'basic'});
+        const view=settings.commitPrepared(prepared,[],true);
+        return json(res,{message:'Tavily 测试成功，搜索密钥已安全保存（本次消耗 1 Credit）',verifiedAt:view.connectionTests.searchVerifiedAt,settings:view});
+      }
+      if(req.method==='POST' && path==='/api/settings/test-search'){
+        await body(req);
+        const current=settings.get();
+        await new SearchClient(current.tavilyKey).search('AI Patent Trace connectivity test',{maxResults:1,searchDepth:'basic'});
+        const view=settings.recordTest('search');
+        return json(res,{message:'Tavily 测试成功：搜索接口和密钥可用（本次消耗 1 Credit）',verifiedAt:view.connectionTests.searchVerifiedAt});
+      }
+      if(req.method==='POST' && path==='/api/import')return json(res,await importDocument(await body(req),directory,store));
+      if(req.method==='POST' && path==='/api/extract-url'){
+        const input=await body(req), url=safeURL(input.url,true), c=settings.get();
+        if(!c.tavilyKey)throw new AppError('网页提取需要 Tavily 密钥，也可直接粘贴或导入资料正文');
+        const output=await postJSON('https://api.tavily.com/extract',c.tavilyKey,{urls:[url],format:'text',extract_depth:'basic'},undefined,60000);
+        const doc=output.results?.[0];
+        if(!doc?.raw_content)throw new AppError('未能提取该网页，请直接粘贴或上传资料');
+        return json(res,{text:doc.raw_content.slice(0,60000),url:doc.url || url,kind:'web_extract'});
+      }
+      const fileMatch=path.match(/^\/api\/files\/([a-f0-9-]+)$/);
+      if(req.method==='GET' && fileMatch){const f=store.file(fileMatch[1]);res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':`attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`});return res.end(await fileBytes(directory,f.id));}
+      const runMatch=path.match(/^\/api\/runs\/([a-f0-9-]+)(\/cancel)?$/);
+      if(runMatch){if(req.method==='GET')return json(res,store.run(runMatch[1]));if(req.method==='POST' && runMatch[2]){await body(req);return json(res,agent.cancel(runMatch[1]));}}
+      const match=path.match(/^\/api\/projects\/([a-f0-9-]+)(?:\/(.*))?$/);
+      if(match) {
+        let p=store.project(match[1]);const action=match[2] || '';
+        if(req.method==='GET' && !action)return json(res,enrich(p));
+        if(req.method==='GET' && action==='export') {
+          const format=url.searchParams.get('format') || 'md';
+          if(!['md','json','csv'].includes(format))throw new AppError('不支持的导出格式');
+          const content=format==='md'?markdownReport(p):format==='csv'?csvReport(p):JSON.stringify({...p,runs:store.runs(p.id)},null,2);
+          res.writeHead(200,{'Content-Type':format==='json'?'application/json; charset=utf-8':format==='csv'?'text/csv; charset=utf-8':'text/markdown; charset=utf-8','Content-Disposition':`attachment; filename="patent-trace-${p.id.slice(0,8)}.${format}"`});return res.end(content);
+        }
+        if(req.method==='POST' && action==='runs'){const input=await body(req);return json(res,agent.start(p.id,input.kind),202);}
+        if(req.method==='POST' && action==='approve-claims'){
+          const input=await body(req);assertScannerIdle();p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);if(p.isDemo)throw new AppError('演示资料不需要人工确认拆解');
+          const approved=input.approved!==false;
+          if(approved){
+            const claims=validateClaims(p.claims,p.claimText),incomplete=claims.filter(claim=>claim.coverageWarning);
+            if(incomplete.length)throw new AppError(`还有 ${incomplete.length} 项权利要求存在未覆盖原文，请先编辑拆解并补全技术限定`);
+            p.claims=claims;p.claimsApproved=true;p.claimsApprovedAt=now();p.claimsApprovedBy=session?.username || '本地用户';
+          } else resetClaimsApproval(p);
+          const saved=store.saveProject(p);indexPatent(store,saved);rescreenPortfolio();rescreenDiscoveries();return json(res,enrich(saved));
+        }
+        if(req.method==='POST' && action==='reextract-claims'){
+          await body(req);assertScannerIdle();p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);const startedAt=p.updatedAt;
+          if(!p.fileId)throw new AppError('这件专利没有保存原始文件，请直接编辑权利要求原文');
+          const file=store.file(p.fileId);if(file.type!=='application/pdf')throw new AppError('只有原始 PDF 可以重新提取；Excel 或文本导入请直接编辑原文');
+          const extracted=await extractPDFText(join(directory,'files',`${p.fileId}.blob`)),claims=extractClaims(extracted);
+          if(!claims.text || claims.text.length<15)throw new AppError('原始 PDF 中未识别到权利要求章节，请直接粘贴权利要求原文');
+          if(claims.text.length>60000)throw new AppError('重新提取的权利要求超过 60,000 字符，请先清理原文');
+          const candidates=claimSetCandidates(claims.text);if(!candidates.length)throw new AppError('没有识别出从“1”开始的权利要求，请直接粘贴权利要求原文');
+          const latest=store.project(match[1]);store.assertIdle(latest.id);if(latest.updatedAt!==startedAt)throw new AppError('重新提取期间该专利已被其他同事更新，请刷新后重试',409);p=latest;
+          if(normalize(claims.text)===normalize(p.claimText))return json(res,{...enrich(p),reextracted:false});
+          if(p.mappings.length)archiveMappings(p,'从原始 PDF 重新提取权利要求');
+          p.claimTextHistory=[...(p.claimTextHistory || []),{archivedAt:now(),reason:'从原始 PDF 重新提取前的文本',claimText:p.claimText}].slice(-5);
+          p.claimText=claims.text;p.claimSourceText=claims.text;p.claims=[];resetClaimsApproval(p);p.searchPlan=[];p.importSource={...(p.importSource || {}),reextractedAt:now()};
+          const saved=store.saveProject(p);indexPatent(store,saved);rescreenPortfolio();rescreenDiscoveries();return json(res,{...enrich(saved),reextracted:true});
+        }
+        if(req.method==='POST' && action==='select-claim-set'){
+          const input=await body(req);assertScannerIdle();p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);if(p.isDemo)throw new AppError('演示资料不能切换权利要求版本');
+          const candidates=claimSetCandidates(p.claimText),selected=candidates.find(item=>item.id===String(input.candidateId || ''));
+          if(candidates.length<2)throw new AppError('当前内容只有一套权利要求，不需要选择');
+          if(!selected)throw new AppError('这个候选内容已经变化，请刷新页面后重新选择',409);
+          splitPatentClaims(selected.text);archiveMappings(p,'选择一套权利要求原文');
+          p.claimSourceText ||= p.claimText;p.claimTextHistory=[...(p.claimTextHistory || []),{archivedAt:now(),reason:'选择权利要求版本前的完整提取文本',claimText:p.claimText}].slice(-5);
+          p.claimText=selected.text;p.claims=[];resetClaimsApproval(p);p.searchPlan=[];p.importSource={...(p.importSource || {}),claimSetSelectedAt:now(),claimSetLanguage:selected.language};
+          const saved=store.saveProject(p);indexPatent(store,saved);rescreenPortfolio();rescreenDiscoveries();return json(res,enrich(saved));
+        }
+        if(req.method==='PATCH' && !action) {
+          const input=await body(req);p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);
+          const preparedEdit=input.claimText!==undefined?preparedClaimInput(input.claimText):null,claimTextChanged=Boolean(preparedEdit && preparedEdit.text!==p.claimText);
+          if(claimTextChanged)assertScannerIdle();
+          if(p.isDemo && claimTextChanged)throw new AppError('演示权利要求是固定样本，请新建真实项目');
+          let claimsChanged=false;
+          if(claimTextChanged){archiveMappings(p,'权利要求原文变更');p.claimText=preparedEdit.text;if(preparedEdit.text!==preparedEdit.original)p.claimSourceText=preparedEdit.original;else delete p.claimSourceText;p.claims=[];resetClaimsApproval(p);p.searchPlan=[];p.importSource={...(p.importSource || {}),mode:'manual_copy',claimOnly:true,claimCount:preparedEdit.count,rawCharacters:preparedEdit.original.length,storedCharacters:preparedEdit.text.length,removedLines:preparedEdit.removedLines,removedCharacters:preparedEdit.removedCharacters,editedAt:now()};claimsChanged=true;}
+          if(input.title!==undefined)p.title=required(input.title,'项目名称',160);
+          if(input.legalStatus!==undefined){if(!['unverified','user_verified_active','user_verified_inactive','needs_review'].includes(input.legalStatus))throw new AppError('法律状态取值无效');p.legalStatus=input.legalStatus;}
+          if(input.legalNote!==undefined)p.legalNote=String(input.legalNote).slice(0,5000);
+          if(p.legalStatus!=='unverified' && !p.legalNote.trim())throw new AppError('请记录核查来源、日期与适用期间');
+          if(input.legalStatus!==undefined)p.legalCheckedAt=now();
+          if(input.claimsApproved!==undefined)throw new AppError('请使用“确认拆解无误并启用”按钮更新核对状态');
+          const saved=store.saveProject(p);if(claimsChanged){indexPatent(store,saved);rescreenPortfolio();rescreenDiscoveries();}return json(res,enrich(saved));
+        }
+        if(req.method==='POST' && action==='claims'){
+          const input=await body(req);assertScannerIdle();p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);if(p.isDemo)throw new AppError('演示资料是固定样本，请新建项目导入自己的资料');const claims=validateClaims(input.claims,p.claimText);archiveMappings(p,'人工编辑技术特征');p.claims=claims;resetClaimsApproval(p);const saved=store.saveProject(p);indexPatent(store,saved);rescreenPortfolio();rescreenDiscoveries();return json(res,enrich(saved));
+        }
+        if(req.method==='POST' && action==='products') {
+          const input=await body(req);p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);if(p.isDemo)throw new AppError('演示资料是固定样本，请新建项目导入自己的资料');
+          if(p.products.length>=6)throw new AppError('首版每个项目最多 6 款产品，请按调查范围拆分项目');if(input.fileId)store.file(input.fileId);
+          const scope=store.scope(), target=input.targetCompanyId && scope.targetCompanies.find(company=>company.id===input.targetCompanyId);
+          if(input.targetCompanyId && !target)throw new AppError('所选目标厂商不存在，请刷新后重试');
+          const s=source({title:input.sourceTitle || '用户导入的产品资料',text:input.text,url:input.url,locator:input.locator,fileId:input.fileId,kind:input.kind==='web_extract'?'web_extract':'user_document'});
+          p.products.push({id:id(),name:required(input.name,'产品名称',200),company:target?.name || required(input.company,'公司名称',200),targetCompanyId:target?.id || matchTargetCompany(input.company,scope.targetCompanies)?.id || null,model:required(input.model,'产品型号',200),version:String(input.version || '待核实').slice(0,100),
+            market:p.jurisdiction,url:s.url,identityStatus:'unverified',sources:[s],createdAt:now()});
+          return json(res,enrich(store.saveProject(p)),201);
+        }
+        const productMatch=action.match(/^products\/([a-f0-9-]+)(?:\/(sources|identity))?$/);
+        if(req.method==='POST' && productMatch) {
+          const input=await body(req);p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);if(p.isDemo && productMatch[2]==='sources')throw new AppError('演示资料是固定样本，请新建项目导入自己的资料');
+          const product=p.products.find(x=>x.id===productMatch[1]);if(!product)throw new AppError('产品不存在',404);
+          if(productMatch[2]==='sources'){
+            if(product.sources.length>=8)throw new AppError('每款产品最多 8 份资料');
+            if(input.fileId)store.file(input.fileId);
+            product.sources.push(source({title:input.title,text:input.text,url:input.url,locator:input.locator,fileId:input.fileId,kind:'user_document'}));
+            archiveMappings(p,'补充新产品资料',product.id);
+          } else if(productMatch[2]==='identity')product.identityStatus=input.confirmed?'confirmed':'unverified';
+          else throw new AppError('未知操作',404);
+          return json(res,enrich(store.saveProject(p)));
+        }
+        if(req.method==='POST' && action==='reviews') {
+          const input=await body(req);p=store.project(match[1]);store.assertIdle(p.id);assertProjectVersion(req,p);const row=p.mappings.find(m=>m.id===input.mappingId);
+          if(!row)throw new AppError('比对记录不存在',404);
+          if(!STATUSES.includes(input.status))throw new AppError('判断状态无效');
+          if(input.status!=='unknown' && !row.evidence.length)throw new AppError('该特征没有有效引用，请先补充产品资料并重新分析');
+          const product=p.products.find(x=>x.id===row.productId);
+          if(input.status!=='unknown' && row.evidence.length && row.evidence.every(e=>product.sources.find(s=>s.id===e.sourceId)?.kind==='standard_reference'))throw new AppError('标准文档不能单独证明产品实现，请补充该型号的技术资料');
+          if(['direct','contradictory'].includes(input.status) && row.evidence.every(e=>product.sources.find(s=>s.id===e.sourceId)?.kind==='search_excerpt'))throw new AppError('只有搜索摘要，请先补充完整原文证据');
+          row.reviewHistory ||= [];if(row.review)row.reviewHistory.push(row.review);
+          row.review={status:input.status,note:required(input.note,'复核依据',3000),reviewedAt:now()};
+          return json(res,enrich(store.saveProject(p)));
+        }
+      }
+      if(req.method==='GET' && ['/', '/app.js','/styles.css','/font.css','/favicon.svg','/login','/login/','/login.js','/login.css','/public','/public/','/public-readonly.js','/public-readonly.css'].includes(path)) {
+        const filename=path==='/'?'index.html':['/login','/login/'].includes(path)?'login.html':['/public','/public/'].includes(path)?'public-readonly.html':path.slice(1);
+        const types={html:'text/html',js:'text/javascript',css:'text/css',svg:'image/svg+xml'};
+        res.writeHead(200,{'Content-Type':`${types[filename.split('.').pop()]}; charset=utf-8`});return res.end(await readFile(join(ROOT,'public',filename)));
+      }
+      throw new AppError('找不到该资源',404);
+    }catch(error){
+      if(!res.headersSent)json(res,{error:error instanceof AppError?error.message:'请求处理失败，请稍后重试'},error.status || 500);
+      else res.end();
+    }
+  });
+  server.on('close',()=>{for(const controller of agent.controllers.values())controller.abort();scanner.close();});
+  return {server,store,agent,scanner,settings,token};
+}
+
+if(process.argv[1] && import.meta.url===pathToFileURL(process.argv[1]).href) {
+  const port=Number(process.env.PORT || 4317),bindHost=String(process.env.PATENT_TRACE_HOST || '127.0.0.1').trim(),accessUsername=String(process.env.PATENT_TRACE_ACCESS_USERNAME || 'team').trim(),accessPassword=String(process.env.PATENT_TRACE_ACCESS_PASSWORD || ''),publicAdmin=process.env.PATENT_TRACE_PUBLIC_ADMIN==='1',sessionHours=Number(process.env.PATENT_TRACE_SESSION_HOURS || 12);
+  if(!Number.isInteger(port) || port<1024 || port>65535)throw new Error('PORT must be between 1024 and 65535');
+  const localOnly=['127.0.0.1','localhost','::1'].includes(bindHost.toLocaleLowerCase());if(!localOnly && !publicAdmin && (accessUsername.length<2 || accessPassword.length<12))throw new Error('共享模式必须设置 PATENT_TRACE_ACCESS_USERNAME 和至少 12 位的 PATENT_TRACE_ACCESS_PASSWORD，或显式启用 PATENT_TRACE_PUBLIC_ADMIN=1');
+  const lanAddresses=[...new Set(Object.values(networkInterfaces()).flat().filter(address=>address && address.family==='IPv4' && !address.internal).map(address=>address.address))],configuredHosts=String(process.env.PATENT_TRACE_ALLOWED_HOSTS || '').split(',').map(value=>value.trim().toLocaleLowerCase()).filter(Boolean),hostnames=[...(localOnly?[]:[bindHost==='0.0.0.0'?'':bindHost,systemHostname(),`${systemHostname().replace(/\.local$/i,'')}.local`,...lanAddresses].filter(Boolean)),...configuredHosts];
+  const app=createApp({allowedHostnames:hostnames,accessUsername,accessPassword,publicAdmin,sessionHours,scannerOptions:{autoStart:process.env.PATENT_SCAN_SCHEDULER!=='off'}});
+  app.server.listen(port,bindHost,()=>{const urls=localOnly?[`http://127.0.0.1:${port}`]:(bindHost==='0.0.0.0'?lanAddresses.map(address=>`http://${address}:${port}`):[`http://${bindHost}:${port}`]),accessLabel=localOnly?'仅本机访问':publicAdmin?'团队公开协作模式：所有访客均可操作':'共享访问已启用并受密码保护';console.log(`\n  AI Patent Trace\n  ${urls.join('\n  ')}\n  ${accessLabel}；数据保存在本机 data/ 目录。按 Ctrl+C 停止。\n`);});
+  app.server.on('error',error=>{console.error(error.code==='EADDRINUSE'?`端口 ${port} 已被占用，请更换 PORT 或打开现有应用。`:'本地服务启动失败。');process.exitCode=1;});
+}

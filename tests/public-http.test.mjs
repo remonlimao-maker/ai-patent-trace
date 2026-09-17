@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createApp } from '../server.mjs';
+import { digest, id, now } from '../lib/domain.mjs';
+import { syncEvidenceCase } from '../lib/evidence-case.mjs';
+
+test('shared login protects the workspace and previously public evidence route',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-public-http-')),password='test-access-password';
+  const app=createApp({directory,seed:false,accessPassword:password,scannerOptions:{autoStart:false}});
+  app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
+  t.after(async()=>{await new Promise(resolve=>app.server.close(resolve));app.store.close();rmSync(directory,{recursive:true,force:true});});
+  const base=`http://127.0.0.1:${app.server.address().port}`;
+  let response=await fetch(base+'/public',{redirect:'manual'});assert.equal(response.status,302);assert.equal(response.headers.get('location'),'/');
+  response=await fetch(base+'/api/public/evidence');assert.equal(response.status,401);
+  response=await fetch(base+'/',{redirect:'manual'});assert.equal(response.status,302);assert.match(response.headers.get('location'),/^\/login/);
+  response=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'team',password})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];
+  response=await fetch(base+'/api/session',{headers:{Cookie:cookie}});assert.equal(response.status,200);const session=await response.json();
+  const sourceText='X1 产品手册确认该设备支持 5G NR 波束赋形。这里还有不应整页公开的内部保存正文。';
+  const item={id:id(),title:'X1 产品手册',url:'https://docs.example.com/x1',canonicalUrl:'https://docs.example.com/x1',domain:'docs.example.com',text:sourceText,sha256:digest(sourceText),kind:'web_extract',sourceType:'manual',lane:'targeted',query:'X1 5G',targetCompanyId:null,company:'Example',inScope:true,publishedDate:'2026-09-01',capturedAt:now(),firstSeenAt:now(),lastSeenAt:now(),seenCount:1,status:'new',suspicious:true,screening:[],triage:{tier:'medium',reason:'5G 产品资料与候选机制相关。',productName:'X1',model:'X1',version:'',patentProjectIds:[],quotes:['X1 产品手册确认该设备支持 5G NR 波束赋形。'],gaps:['继续核实'],provider:'deepseek',modelName:'private-model',assessedAt:now()}};
+  app.store.saveScanItem(item);const evidence=syncEvidenceCase(app.store,item);
+  const adminHeaders={'Content-Type':'application/json','X-App-Token':session.token,Cookie:cookie};
+  response=await fetch(base+`/api/review-cases/${evidence.id}/publication`,{method:'PATCH',headers:adminHeaders,body:JSON.stringify({published:true})});assert.equal(response.status,400);
+  response=await fetch(base+`/api/review-cases/${evidence.id}`,{method:'PATCH',headers:adminHeaders,body:JSON.stringify({status:'in_review',conclusion:'continue_investigation',reviewerRole:'patent_engineer',reviewer:'李工',note:'内部核验记录'})});assert.equal(response.status,200);
+  response=await fetch(base+`/api/review-cases/${evidence.id}/publication`,{method:'PATCH',headers:adminHeaders,body:JSON.stringify({published:true})});assert.equal(response.status,200);
+  response=await fetch(base+'/api/public/evidence',{headers:{Cookie:cookie}});const feed=await response.json();assert.equal(feed.count,1);assert.equal(feed.items[0].analysis.quotes[0],'X1 产品手册确认该设备支持 5G NR 波束赋形。');
+  const serialized=JSON.stringify(feed);assert.doesNotMatch(serialized,/李工|内部核验记录|private-model|不应整页公开的内部保存正文/);
+  response=await fetch(base+'/api/public/evidence',{method:'POST'});assert.equal(response.status,401);
+});

@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#17152f">
+  <meta name="robots" content="noindex,nofollow">
+  <title>AI Patent Trace · 公开线索</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/public-readonly.css">
+  <link rel="stylesheet" href="/font.css">
+  <script type="module" src="/public-readonly.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="/public"><span>AI</span><strong>AI PATENT TRACE<small>公开线索只读页</small></strong></a>
+    <div class="readonly"><i></i>公开只读</div>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">PUBLIC EVIDENCE BRIEF</p>
+        <h1>公开专利调查线索</h1>
+        <p>展示经人工复查并主动发布的公开资料、疑似相关描述和原始来源。这里不提供后台操作，也不公开内部文件或密钥。</p>
+      </div>
+      <div class="hero-mark" aria-hidden="true">TRACE<small>READ ONLY</small></div>
+    </section>
+    <aside class="disclaimer"><strong>重要说明</strong><span>本页内容仅是调查线索，不构成专利侵权认定或法律意见。请以原始来源、有效权利要求和专业人员审查为准。</span></aside>
+    <section id="metrics" class="metrics" aria-label="公开线索统计"></section>
+    <section class="toolbar" aria-label="筛选公开线索">
+      <label><span>搜索</span><input id="search" type="search" placeholder="厂商、产品、专利号或资料标题"></label>
+      <label><span>优先级</span><select id="tier"><option value="all">全部</option><option value="high">高优先</option><option value="medium">疑似相关</option><option value="low">弱相关</option><option value="unrated">待分级</option></select></label>
+      <span id="result-count" class="result-count"></span>
+    </section>
+    <section id="content" aria-live="polite"><div class="loading"><i></i>正在读取公开线索…</div></section>
+  </main>
+  <footer><span>AI Patent Trace</span><span>公开资料 · 人工发布 · 只读访问</span></footer>
+</body>
+</html>
