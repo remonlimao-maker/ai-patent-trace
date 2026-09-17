@@ -15,7 +15,7 @@ import { importDocument, extractPDFText, fileBytes, parsePatentWorkbook } from '
 import { markdownReport, csvReport } from './lib/report.mjs';
 import { ModelClient, SearchClient, obj, str, postJSON, verifyModelConnection } from './lib/providers.mjs';
 import { hybridScreenEvidence, indexPatent, rebuildPatentVectors } from './lib/vector.mjs';
-import { extractClaims, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from './lib/patent-import.mjs';
+import { extractClaims, inspectClaimUpdateRow, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from './lib/patent-import.mjs';
 import { Scanner } from './lib/scanner.mjs';
 import { scanArchiveRoot } from './lib/scan-archive.mjs';
 import { evidenceCaseSummary, recordHumanReview, syncEvidenceCase } from './lib/evidence-case.mjs';
@@ -118,6 +118,7 @@ export function createApp(options={}) {
     }
     return {patentNumbers,fileHashes,spreadsheetRows};
   };
+  const projectByPatentNumber=()=>new Map(store.projects().filter(project=>!project.isDemo && project.patentNumber).map(project=>[patentKey(project.patentNumber),project]));
   const rescreenPortfolio=()=>{const projects=store.projects();for(const stored of store.evidenceDocuments()){const document=hydrateEvidenceDocument(stored);document.screening=hybridScreenEvidence(store,document,projects);saveEvidenceDocument(document);}};
   const rescreenDiscoveries=()=>{const projects=store.projects();for(const item of store.scanItems()){item.screening=hybridScreenEvidence(store,item,projects);item.triage=null;item.suspicious=false;store.saveScanItem(item);syncEvidenceCase(store,item);}};
   const monitoring=()=>{
@@ -202,7 +203,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.8.7',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.9.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/archive')return downloadScanArchive(res,scanner.config().archiveDirectory);
@@ -299,6 +300,43 @@ export function createApp(options={}) {
         }
       }
       if(req.method==='GET' && path==='/api/projects')return json(res,{projects:store.projects().map(p=>({id:p.id,title:p.title,patentNumber:p.patentNumber,jurisdiction:p.jurisdiction,isDemo:p.isDemo,updatedAt:p.updatedAt,productCount:p.products.length,featureCount:p.claims.reduce((n,c)=>n+c.features.length,0),claimProgress:claimProgress(p),sourceCount:p.products.reduce((n,x)=>n+x.sources.length,0)}))});
+      if(req.method==='POST' && path==='/api/projects/claims-update/preview'){
+        const input=await body(req),file=store.file(input.fileId);
+        if(file.type!=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')throw new AppError('请选择智慧芽导出的 XLSX 文件');
+        const workbook=await parsePatentWorkbook(await fileBytes(directory,file.id)),projects=projectByPatentNumber(),seen=new Set(),rows=[];
+        for(const sourceRow of workbook.rows){
+          const key=patentKey(sourceRow.patentNumber),project=key?projects.get(key):null,row=inspectClaimUpdateRow({...sourceRow,file},project);
+          if(key && seen.has(key)){row.status='error';row.messages.push('同一文件中该专利号出现多次，请只保留一行完整权利要求');}
+          if(key)seen.add(key);rows.push(row);
+        }
+        return json(res,{rows,matched:rows.filter(row=>['ready','warning','unchanged'].includes(row.status)).length});
+      }
+      if(req.method==='POST' && path==='/api/projects/claims-update'){
+        const input=await body(req);if(!Array.isArray(input.items) || !input.items.length || input.items.length>200)throw new AppError('每批请选择 1–200 件待更新专利');
+        assertScannerIdle();const seen=new Set(),prepared=[];
+        for(const item of input.items){
+          const project=store.project(String(item.projectId || ''));store.assertIdle(project.id);
+          if(project.isDemo)throw new AppError('演示专利不能更新权利要求');
+          if(seen.has(project.id))throw new AppError(`专利 ${project.patentNumber || project.title} 在本批中重复`);seen.add(project.id);
+          if(item.projectUpdatedAt && item.projectUpdatedAt!==project.updatedAt)throw new AppError(`专利 ${project.patentNumber || project.title} 已被其他同事更新，请重新预览`,409);
+          if(item.patentNumber && patentKey(item.patentNumber)!==patentKey(project.patentNumber))throw new AppError(`专利号 ${item.patentNumber} 与所选资产不一致`);
+          const claims=preparedClaimInput(item.claimText);if(normalize(claims.text)===normalize(project.claimText))throw new AppError(`专利 ${project.patentNumber || project.title} 的权利要求没有变化`);
+          const mode=item.mode==='patsnap_excel'?'patsnap_excel':'patsnap_manual',sourceUrl=safeURL(item.sourceUrl);
+          let file=null;if(item.fileId){file=store.file(item.fileId);if(mode==='patsnap_excel' && file.type!=='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')throw new AppError(`${file.name} 不是 XLSX 文件`);}
+          prepared.push({project,claims,mode,sourceUrl,file,sheetName:String(item.sheetName || '').slice(0,100),rowNumber:Number(item.rowNumber) || null,stats:item.claimImportStats || {}});
+        }
+        const updated=[];
+        for(const item of prepared){
+          const project=item.project;archiveMappings(project,'导入新版权利要求原文');
+          project.claimTextHistory=[...(project.claimTextHistory || []),{archivedAt:now(),reason:'导入新版权利要求原文前的版本',claimText:project.claimText,claims:project.claims,claimsApproved:project.claimsApproved,claimsApprovedAt:project.claimsApprovedAt || null,claimsApprovedBy:project.claimsApprovedBy || '',importSource:project.importSource || null}].slice(-10);
+          project.claimText=item.claims.text;if(item.claims.text!==item.claims.original)project.claimSourceText=item.claims.original;else delete project.claimSourceText;
+          project.claims=[];resetClaimsApproval(project);project.searchPlan=[];
+          project.importSource={mode:item.mode,claimOnly:true,sourceUrl:item.sourceUrl,sourceFileId:item.file?.id || null,fileName:item.file?.name || '',fileSha256:item.file?.sha256 || '',sheetName:item.sheetName,rowNumber:item.rowNumber,
+            claimCount:item.claims.count,rawCharacters:item.stats.rawCharacters || item.claims.original.length,storedCharacters:item.claims.text.length,removedLines:item.stats.removedLines || item.claims.removedLines,removedCharacters:item.stats.removedCharacters || item.claims.removedCharacters,importedAt:now()};
+          const saved=store.saveProject(project);indexPatent(store,saved);updated.push({id:saved.id,title:saved.title,patentNumber:saved.patentNumber,claimCount:item.claims.count,updatedAt:saved.updatedAt});
+        }
+        rescreenPortfolio();rescreenDiscoveries();return json(res,{updated});
+      }
       if(req.method==='POST' && path==='/api/projects/batch/preview'){
         const input=await body(req);if(!Array.isArray(input.items) || !input.items.length || input.items.length>20)throw new AppError('每批请选择 1–20 份专利文件');
         const context=patentImportContext(),rows=[];

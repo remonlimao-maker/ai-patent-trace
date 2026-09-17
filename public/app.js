@@ -50,7 +50,7 @@ const modelProviders={
   custom:{label:'自定义兼容接口',baseUrl:'',apiStyle:'chat',model:''}
 };
 const routes=[['overview','grid','资产概览'],['portfolio','file','专利资产库'],['scope','building','监测范围'],['monitoring','radar','公开扫描'],['review','shield','证据复查'],['evidence','upload','待核实线索'],['products','box','目标管线'],['claims','layers','权利要求'],['comparison','compare','证据比对'],['runs','activity','执行记录']];
-const state={token:'',settings:{},publicAdmin:false,authentication:{required:false,username:'',expiresAt:null},projects:[],portfolio:{patents:[],documents:[],targets:[],scope:{targetCompanies:[]},vector:{ready:false,points:0,patents:0}},monitoring:{config:{},items:[],runs:[],activeRun:null,stats:{}},reviewCases:{cases:[],stats:{},library:{}},reviewFilter:'all',intakeFilter:'pending',project:null,route:'overview',productId:null,status:'all',variant:'all',query:'',timer:null,scanTimer:null,sessionTimer:null,sessionWarningTimer:null,batchRows:[]};
+const state={token:'',settings:{},publicAdmin:false,authentication:{required:false,username:'',expiresAt:null},projects:[],portfolio:{patents:[],documents:[],targets:[],scope:{targetCompanies:[]},vector:{ready:false,points:0,patents:0}},monitoring:{config:{},items:[],runs:[],activeRun:null,stats:{}},reviewCases:{cases:[],stats:{},library:{}},reviewFilter:'all',intakeFilter:'pending',project:null,route:'overview',productId:null,status:'all',variant:'all',query:'',timer:null,scanTimer:null,sessionTimer:null,sessionWarningTimer:null,batchRows:[],claimUpdateRows:[]};
 let toastTimer;
 const fmt = date => date ? new Date(date).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}) : '—';
 const activeRun = () => state.project?.runs.find(r=>['running','queued','cancelling'].includes(r.status));
@@ -102,7 +102,7 @@ function portfolioOverviewView(){
   const patents=state.portfolio.patents.filter(p=>!p.isDemo), documents=state.portfolio.documents, targets=state.portfolio.targets.filter(t=>!t.isDemo);
   const features=patents.reduce((n,p)=>n+p.featureCount,0), candidates=documents.reduce((n,d)=>n+d.screening.filter(s=>s.status==='candidate').length,0), vector=state.portfolio.vector || {};
   const recentDocuments=documents.slice(0,3), priorityTargets=targets.slice(0,3);
-  return heading('资产概览','以公司专利资产为基线，从外部产品资料中发现可复核的维权线索。',button('new-evidence','导入外部资料','secondary','upload')+button('batch-projects','批量导入专利','primary','plus'))+
+  return heading('资产概览','以公司专利资产为基线，从外部产品资料中发现可复核的维权线索。',button('update-claims','更新权利要求','secondary','edit')+button('new-evidence','导入外部资料','secondary','upload')+button('batch-projects','批量导入专利','primary','plus'))+
     `<section class="hero"><div class="hero-content"><span class="eyebrow">PORTFOLIO → PRODUCT EVIDENCE → TARGETS</span><h2>让公开产品资料，<br><em>与公司专利资产自动相遇。</em></h2><p>专利组合管理 · 增量资料接收 · 跨专利初筛 · 逐项证据比对</p><button class="hero-link" data-action="new-evidence">导入说明书、Teardown 或白皮书 ${icon('arrow')}</button></div>${heroArt}</section>`+
     `<section class="metrics" aria-label="资产指标">${[
       ['公司专利',patents.length,'件','file',`${vector.points || 0} 个向量片段 · ${features} 项已拆解特征`,vector.ready?'向量库就绪':'待建立'],
@@ -121,7 +121,7 @@ function targetRow(t){return `<div class="product-mini"><div class="product-symb
 
 function portfolioView(){
   const patents=state.portfolio.patents.filter(p=>!p.isDemo), demos=state.portfolio.patents.filter(p=>p.isDemo), vector=state.portfolio.vector || {};
-  return heading('专利资产库','集中管理公司的专利、权利要求拆解、法律状态和关联目标。',button('rebuild-vector','重建向量索引','secondary','activity')+button('batch-projects','批量导入','secondary','upload')+button('new-project','单件导入','primary','plus'))+
+  return heading('专利资产库','集中管理公司的专利、权利要求拆解、法律状态和关联目标。',button('rebuild-vector','重建向量索引','secondary','activity')+button('update-claims','智慧芽更新权利要求','secondary','edit')+button('batch-projects','批量导入','secondary','upload')+button('new-project','单件导入','primary','plus'))+
     `<div class="banner blue">${icon('info')}<span>专利原文是事实主数据；<strong>${esc(vector.backend || 'sqlite-vec')} ${esc(vector.version || '')}</strong> 向量层已索引 ${vector.patents || 0} 件专利、${vector.points || 0} 个原文/特征片段（${vector.dimensions || 384} 维），其中 ${patents.reduce((sum,patent)=>sum+patent.featureCount,0)} 项为已拆解技术特征。向量只用于候选召回，不会替代法律状态和人工核对。</span></div><div class="panel panel-pad asset-list">${patents.length?patents.map(assetRow).join(''):emptyInline('公司专利资产库为空','导入第一件专利并拆解权利要求后，待核实线索才能进行跨专利候选召回。',button('new-project','导入第一件专利','primary','plus'))}</div>`+
     (demos.length?`<div class="section-title mt"><h2>虚构演示</h2></div><div class="panel panel-pad asset-list">${demos.map(assetRow).join('')}</div>`:'');
 }
@@ -306,6 +306,20 @@ function openBatchProjects(){
   state.batchRows=[];
   modal('批量导入专利资产',`<p class="form-intro">推荐使用 Excel：每行一件专利，并把从专利数据库复制的“权利要求”章节放入“权利要求原文”列。系统先检查再建库，不调用模型。</p><form id="batch-project-form"><div class="upload-zone batch-upload">${icon('upload')}<div><h3>选择权利要求 Excel 或文本文件</h3><p>XLSX 每行一件、最多 200 件 · TXT / Markdown 最多 20 份<br>完整 PDF 仅作兼容备选；推荐直接复制权利要求，避免换页乱码</p></div><label class="button secondary small">选择文件<input type="file" class="batch-document-upload" accept=".xlsx,.pdf,.txt,.md" multiple></label></div><div class="banner blue excel-guide">${icon('info')}<span><strong>推荐 Excel 表头：</strong>专利名称、专利号、权利覆盖市场、专利类型、技术方向、权利要求原文。至少需要“专利名称或专利号”以及“权利要求原文”；请把完整权利要求作为单元格中的实际文本，不要放网页链接代替正文。</span></div><div class="form-grid batch-defaults">${field('缺省技术方向','technicalFocus','Excel 未填写时使用，例如：5G NR · UE · PHY/RRC',{value:'5G NR',max:150})}<label class="field"><span class="field-label">缺省权利覆盖市场</span><input class="input" name="defaultJurisdiction" value="中国" maxlength="100" required></label></div><div id="batch-preview">${batchRowsHTML()}</div><div class="form-actions">${button('close','取消','secondary')}<button class="button primary" id="batch-submit" type="submit" disabled>导入已勾选资产</button></div></form>`,true);
 }
+function claimUpdateRowsHTML(){
+  const labels={ready:['可更新','violet'],warning:['更新后需确认','amber'],unchanged:['内容相同','outline'],unmatched:['未匹配资产','amber'],error:['无法更新','red']};
+  if(!state.claimUpdateRows.length)return `<div class="batch-placeholder">${icon('file')}<h3>等待选择智慧芽 Excel</h3><p>系统按公开（公告）号匹配现有专利，只更新完整的“权利要求”字段。</p></div>`;
+  const selectable=state.claimUpdateRows.filter(row=>['ready','warning'].includes(row.status)).length;
+  return `<div class="batch-summary"><strong>已检查 ${state.claimUpdateRows.length} 条记录</strong><span>${selectable} 条可更新；未匹配和不完整记录不会写入。</span></div><div class="table-wrap batch-table"><table><thead><tr><th>更新</th><th>Excel 记录</th><th>匹配到的专利资产</th><th>完整性检查</th></tr></thead><tbody>${state.claimUpdateRows.map((row,index)=>{
+    const canUpdate=['ready','warning'].includes(row.status),status=labels[row.status] || labels.error;
+    return `<tr><td><input type="checkbox" class="claim-update-include" data-index="${index}" ${canUpdate?'checked':'disabled'} aria-label="更新 ${esc(row.patentNumber)}"></td><td><strong class="batch-file-name mono">${esc(row.patentNumber || '缺少专利号')}</strong><p class="batch-message">${esc(row.name)}</p></td><td><strong>${esc(row.projectTitle || '未匹配')}</strong>${pill(status[0],status[1])}<p class="batch-message">${esc(row.messages?.join('；') || '专利号匹配，权利要求结构可识别')}</p></td><td><strong>${row.claimSetCount>1?`${row.claimSetCount} 套待选择`:`${row.claimCount || '—'} 项`}</strong><small>${row.claimText?`${row.claimText.length.toLocaleString()} 字符`:'没有完整权利要求'}</small></td></tr>`;
+  }).join('')}</tbody></table></div>`;
+}
+function openClaimUpdate(){
+  const patents=state.portfolio.patents.filter(p=>!p.isDemo);if(!patents.length)return toast('请先导入公司专利资产，再更新权利要求',true);
+  state.claimUpdateRows=[];
+  modal('更新既有专利的权利要求',`<div class="banner blue">${icon('shield')}<span><strong>这是更新，不会创建重复专利。</strong>系统只接收你有权使用并主动导出的内容，不会保存智慧芽账号、密码或登录 Cookie，也不会自动爬取登录页面。</span></div><h3 class="modal-section-title">方式一 · 手工复制一件</h3><form id="claim-update-manual-form"><label class="field"><span class="field-label">选择现有专利资产</span><select class="input" name="projectId">${patents.map(p=>`<option value="${p.id}">${esc(p.patentNumber || '专利号待补充')} · ${esc(p.title)}</option>`).join('')}</select></label>${field('权利要求来源链接','sourceUrl','可粘贴智慧芽详情页链接，便于以后核对',{type:'url',optional:true,required:false})}${field('完整权利要求','claimText','从第 1 项开始复制“权利要求”章节中的全部内容',{textarea:true,rows:10,help:'不要只复制“第一权利要求”或“独立权利要求”；更新会归档旧原文、清空旧拆解并要求重新拆解和确认。'})}<div id="claim-paste-status" class="claim-paste-status">等待粘贴权利要求</div><div class="form-actions"><button class="button primary" type="submit">检查并更新这一件</button></div></form><h3 class="modal-section-title">方式二 · 智慧芽 Excel 批量更新</h3><form id="claim-update-excel-form"><div class="upload-zone batch-upload">${icon('upload')}<div><h3>选择智慧芽导出的 XLSX</h3><p>导出字段必须包含“公开（公告）号”和完整“权利要求”<br>“第一权利要求”或“独立权利要求”不能代替完整权利要求</p></div><label class="button secondary small">选择 Excel<input type="file" class="claim-update-upload" accept=".xlsx"></label></div><div id="claim-update-preview">${claimUpdateRowsHTML()}</div><div class="form-actions">${button('close','取消','secondary','','type="button"')}<button class="button primary" id="claim-update-submit" type="submit" disabled>更新已勾选专利</button></div></form>`,true);
+}
 function openTargetCompany(companyId=''){
   const company=(state.portfolio.scope?.targetCompanies || []).find(item=>item.id===companyId);
   modal(company?'编辑目标厂商':'添加目标厂商',`<p class="form-intro">用于限定调查对象并识别资料归属。请填写公司法定或常用正式名称；品牌名、英文名和历史名称放入别名。</p><form id="target-company-form" data-id="${company?.id || ''}"><div class="form-grid">${field('正式名称','name','例如：某某科技有限公司',{value:company?.name,max:200})}${field('官方网站','website','https://…',{value:company?.website,type:'url',optional:true,required:false})}${field('别名 / 品牌 / 英文名','aliases','多个名称用顿号或逗号分隔',{value:(company?.aliases || []).join('、'),optional:true,required:false})}${field('重点市场','markets','例如：中国、欧洲',{value:(company?.markets || ['中国']).join('、'),optional:true,required:false})}${field('产品线','productLines','例如：5G 模组、基带芯片、Wi-Fi AP',{value:(company?.productLines || []).join('、'),optional:true,required:false})}<label class="field"><span class="field-label">监测优先级</span><select class="input" name="priority">${Object.entries(companyPriorities).map(([key,label])=>`<option value="${key}" ${(company?.priority || 'normal')===key?'selected':''}>${label}</option>`).join('')}</select></label></div>${field('调查备注','notes','记录关注原因、重点产品或责任人。',{textarea:true,rows:4,value:company?.notes,optional:true,required:false})}${actions(company?'保存厂商':'加入监测范围')}</form>`);
@@ -400,6 +414,7 @@ async function handleAction(target){
     target.disabled=true;try{state.project=await post(projectAPI('approve-claims'),{approved:false});await refresh(state.project.id);toast('已撤销确认；修改并重新核对后可再次启用');}finally{target.disabled=false;}return;
   }
   if(a==='new-project')return openNewProject();
+  if(a==='update-claims')return openClaimUpdate();
   if(a==='batch-projects')return openBatchProjects();
   if(a==='new-evidence')return openEvidenceIntake();
   if(a==='monitoring-config')return openMonitoringConfig();
@@ -551,12 +566,22 @@ function openAttachEvidence(documentId,projectId=''){const patents=state.portfol
 
 document.addEventListener('click',event=>{const target=event.target.closest('[data-action]');if(target){event.preventDefault();handleAction(target).catch(error=>toast(error.message,true));}if(event.target.closest('.close-modal'))closeModal();});
 $('#modal').addEventListener('click',event=>{if(event.target===$('#modal')){const rect=$('#modal').getBoundingClientRect();if(event.clientX<rect.left || event.clientX>rect.right || event.clientY<rect.top || event.clientY>rect.bottom)closeModal();}});
-document.addEventListener('input',event=>{if(event.target.id==='product-search'){state.query=event.target.value;$('#product-cards').innerHTML=state.route==='products'?targetPipelineCards():productCards();}if(event.target.name==='claimText' && event.target.form?.id==='new-project-form')updateClaimPasteStatus(event.target.form);});
+document.addEventListener('input',event=>{if(event.target.id==='product-search'){state.query=event.target.value;$('#product-cards').innerHTML=state.route==='products'?targetPipelineCards():productCards();}if(event.target.name==='claimText' && ['new-project-form','claim-update-manual-form'].includes(event.target.form?.id))updateClaimPasteStatus(event.target.form);});
 document.addEventListener('change',async event=>{
   const target=event.target;
   try {
     if(target.classList.contains('batch-include')){
       const form=target.form;form.querySelector('#batch-submit').disabled=!form.querySelector('.batch-include:checked');
+    }
+    if(target.classList.contains('claim-update-include')){
+      const form=target.form;form.querySelector('#claim-update-submit').disabled=!form.querySelector('.claim-update-include:checked');
+    }
+    if(target.classList.contains('claim-update-upload')){
+      const file=target.files[0],form=target.closest('form'),preview=form.querySelector('#claim-update-preview'),submit=form.querySelector('#claim-update-submit');if(!file)return;
+      if(!file.name.toLowerCase().endsWith('.xlsx'))throw new Error('请选择智慧芽导出的 .xlsx 文件');if(file.size>5*1024*1024)throw new Error('Excel 超过 5 MB 上限');
+      target.disabled=true;submit.disabled=true;preview.innerHTML='<div class="loading"><div class="spinner"></div>正在匹配专利号并检查完整权利要求…</div>';
+      try{const imported=await post('/api/import',{name:file.name,base64:await fileBase64(file)},120000),result=await post('/api/projects/claims-update/preview',{fileId:imported.file.id},120000);state.claimUpdateRows=result.rows;preview.innerHTML=claimUpdateRowsHTML();submit.disabled=!form.querySelector('.claim-update-include:checked');toast(`检查完成：${result.matched} 条匹配现有资产，${state.claimUpdateRows.filter(row=>['ready','warning'].includes(row.status)).length} 条可更新`);}
+      finally{target.disabled=false;target.value='';}
     }
     if(target.classList.contains('batch-document-upload')){
       const files=[...target.files],form=target.closest('form'),preview=form.querySelector('#batch-preview'),submit=form.querySelector('#batch-submit');
@@ -616,6 +641,16 @@ document.addEventListener('submit',async event=>{
       const items=[...form.querySelectorAll('.batch-include:checked')].map(checkbox=>{const index=Number(checkbox.dataset.index),row=state.batchRows[index];return {...row,title:form.querySelector(`[data-index="${index}"][data-field="title"]`).value,patentNumber:form.querySelector(`[data-index="${index}"][data-field="patentNumber"]`).value,technicalFocus:row.technicalFocus || data.technicalFocus,jurisdiction:row.jurisdiction || data.defaultJurisdiction};});
       if(!items.length)throw new Error('请至少勾选一件可以导入的专利');
       result=await post('/api/projects/batch',{items},120000);state.batchRows=[];closeModal();state.route='portfolio';location.hash='portfolio';await refresh(result.created[0]?.id);toast(`已批量导入 ${result.created.length} 件专利资产`);
+    }
+    else if(form.id==='claim-update-manual-form'){
+      const project=state.portfolio.patents.find(item=>item.id===data.projectId);if(!project)throw new Error('所选专利资产不存在，请刷新后重试');
+      if(!window.confirm(`将更新 ${project.patentNumber || project.title} 的权利要求原文。\n\n旧原文和旧比对会归档，现有拆解将清空，并需要重新拆解和人工确认。本操作不会调用模型。是否继续？`))return;
+      result=await post('/api/projects/claims-update',{items:[{projectId:project.id,projectUpdatedAt:project.updatedAt,patentNumber:project.patentNumber,claimText:data.claimText,sourceUrl:data.sourceUrl,mode:'patsnap_manual'}]},120000);closeModal();state.route='claims';location.hash='claims';await refresh(project.id);toast(`已更新 ${result.updated[0].patentNumber || result.updated[0].title}，请重新拆解并核对`);
+    }
+    else if(form.id==='claim-update-excel-form'){
+      const items=[...form.querySelectorAll('.claim-update-include:checked')].map(checkbox=>({...state.claimUpdateRows[Number(checkbox.dataset.index)],mode:'patsnap_excel'}));if(!items.length)throw new Error('请至少勾选一件可以更新的专利');
+      if(!window.confirm(`将批量更新 ${items.length} 件专利的权利要求。\n\n每件专利的旧原文和旧比对会归档，现有拆解将清空，并需要重新拆解和人工确认。本操作不会调用模型。是否继续？`))return;
+      result=await post('/api/projects/claims-update',{items},120000);state.claimUpdateRows=[];closeModal();state.route='portfolio';location.hash='portfolio';await refresh(result.updated[0]?.id);toast(`已更新 ${result.updated.length} 件专利，请逐件重新拆解并人工确认`);
     }
     else if(form.id==='new-project-form'){result=await post('/api/projects',data);closeModal();state.route='claims';location.hash='claims';await refresh(result.id);toast('专利资产已导入，权利要求原文已保存');}
     else if(form.id==='target-company-form'){result=form.dataset.id?await patch(`/api/scope/companies/${form.dataset.id}`,data):await post('/api/scope/companies',data);closeModal();await refresh();state.route='scope';location.hash='scope';render();toast(form.dataset.id?'目标厂商已更新':'目标厂商已加入监测范围');}

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { extractClaims, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from '../lib/patent-import.mjs';
+import { extractClaims, inspectClaimUpdateRow, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from '../lib/patent-import.mjs';
 
 const text=`(12)发明专利申请\n(10)申请公布号 CN 118123456 A\n(54)发明名称：无线通信测量方法\n\n权利要求书\n1. 一种无线通信测量方法，包括接收配置信息。\n2. 根据权利要求1所述的方法，还包括发送测量报告。\n\n说明书\n这里是说明书正文。`;
 
@@ -38,4 +38,13 @@ test('pasted claims remove only page artefacts and invisible characters before d
 test('pasted claims report replacement characters and missing claim numbering',()=>{
   const prepared=prepareClaimText('通信方法包含乱码�，但没有权利要求编号');
   assert.equal(prepared.badCharacterCount,1);assert.equal(prepared.hasNumberedClaims,false);assert.equal(prepared.count,0);assert.equal(prepared.warnings.length,3);
+});
+
+test('claim refresh inspection matches an existing asset and rejects partial exports',()=>{
+  const project={id:'project-1',title:'控制发射功率',patentNumber:'CN114466440B',claimText:'1. 旧版权利要求。',updatedAt:'2026-09-17T00:00:00.000Z',isDemo:false};
+  const ready=inspectClaimUpdateRow({patentNumber:'CN 114466440 B',claimText:'1. 一种控制发射功率的方法。\n2. 根据权利要求1所述的方法，还包括发送报告。',sheetName:'导出结果',rowNumber:2},project);
+  assert.equal(ready.projectId,project.id);assert.equal(ready.status,'ready');assert.equal(ready.claimCount,2);
+  const partial=inspectClaimUpdateRow({patentNumber:'CN114466440B',firstClaim:'1. 一种控制发射功率的方法。',independentClaims:'1. 一种控制发射功率的方法。'},project);
+  assert.equal(partial.status,'error');assert.match(partial.messages.join(''),/不能用于完整拆解/);
+  const same=inspectClaimUpdateRow({patentNumber:'CN114466440B',claimText:project.claimText},project);assert.equal(same.status,'unchanged');
 });

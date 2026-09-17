@@ -26,6 +26,19 @@ test('XLSX patent lists preserve multiline claims and identify rows across sheet
   const parsed=await parsePatentWorkbook(await fileBytes(directory,result.file.id));assert.equal(parsed.rows[0].patentNumber,'CN118000001B');assert.match(parsed.rows[0].claimText,/\n2\./);
 });
 
+test('Patsnap export headers map publication number, title, full claims and source link',async()=>{
+  const workbook=new ExcelJS.Workbook(),sheet=workbook.addWorksheet('导出结果');
+  sheet.addRow(['公开（公告）号','标题','权利要求','第一权利要求','独立权利要求','详情页链接']);
+  sheet.addRow(['CN114466440B','控制发射功率的方法及通信设备','1. 一种控制发射功率的方法，包括接收配置信息。\n2. 根据权利要求1所述的方法，还包括发送功率报告。','1. 一种控制发射功率的方法。','1. 一种控制发射功率的方法。','https://analytics.zhihuiya.com/patent/CN114466440B']);
+  const parsed=await parsePatentWorkbook(Buffer.from(await workbook.xlsx.writeBuffer())),row=parsed.rows[0];
+  assert.equal(row.patentNumber,'CN114466440B');assert.equal(row.title,'控制发射功率的方法及通信设备');assert.match(row.claimText,/\n2\./);assert.match(row.firstClaim,/一种控制发射功率的方法/);assert.equal(row.sourceUrl,'https://analytics.zhihuiya.com/patent/CN114466440B');
+});
+
+test('Patsnap partial claim columns remain distinguishable from a full claims export',async()=>{
+  const workbook=new ExcelJS.Workbook(),sheet=workbook.addWorksheet('导出结果');sheet.addRow(['公开(公告)号','标题','第一权利要求','独立权利要求']);sheet.addRow(['CN119000002B','部分权利要求导出','1. 一种通信方法。','1. 一种通信方法。']);
+  const parsed=await parsePatentWorkbook(Buffer.from(await workbook.xlsx.writeBuffer()));assert.equal(parsed.rows.length,1);assert.equal(parsed.rows[0].claimText,undefined);assert.match(parsed.rows[0].firstClaim,/通信方法/);
+});
+
 // Tiny, generated text PDF exercises the real native parser; no external fixture download.
 function simplePDF(){
   const content='BT /F1 12 Tf 50 760 Td (1. A UE receives CSI-RS configuration and reports CQI on PUSCH.) Tj ET';
