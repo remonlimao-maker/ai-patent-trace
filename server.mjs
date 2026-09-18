@@ -207,7 +207,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.11.1',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.12.0',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/archive')return downloadScanArchive(res,scanner.config().archiveDirectory);
@@ -221,7 +221,7 @@ export function createApp(options={}) {
       const publicationMatch=path.match(/^\/api\/review-cases\/([a-f0-9-]+)\/publication$/);
       if(req.method==='PATCH' && publicationMatch){const input=await body(req),evidence=store.evidenceCase(publicationMatch[1]),saved=store.saveEvidenceCase(setEvidencePublication(evidence,input));archiveEvidenceCase(store,saved);return json(res,evidenceCaseSummary(saved));}
       if(req.method==='PATCH' && path==='/api/monitoring/config')return json(res,scanner.saveConfig(await body(req)));
-      if(req.method==='POST' && path==='/api/monitoring/runs'){await body(req);return json(res,scanner.start('manual'),202);}
+      if(req.method==='POST' && path==='/api/monitoring/runs'){const input=await body(req),projectId=String(input.projectId || '').trim();return json(res,scanner.start(projectId?'single_patent':'manual',projectId),202);}
       if(req.method==='POST' && path==='/api/monitoring/review-pending'){await body(req);return json(res,scanner.startPendingReview(),202);}
       const scanRunMatch=path.match(/^\/api\/monitoring\/runs\/([a-f0-9-]+)(\/cancel)?$/);
       if(scanRunMatch){if(req.method==='GET')return json(res,store.scanRun(scanRunMatch[1]));if(req.method==='POST' && scanRunMatch[2]){await body(req);return json(res,scanner.cancel(scanRunMatch[1]));}}
