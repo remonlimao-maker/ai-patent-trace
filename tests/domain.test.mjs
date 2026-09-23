@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemo } from '../lib/demo.mjs';
-import { claimSetCandidates, splitPatentClaims, validateClaims, validateMappings, claimVariants, productSummary, source, newEvidenceDocument, screenEvidence, archiveMappings, targetCompany, matchTargetCompany } from '../lib/domain.mjs';
+import { claimSetCandidates, splitPatentClaims, inferClaimDependency, validateClaims, validateMappings, claimVariants, productSummary, source, newEvidenceDocument, screenEvidence, archiveMappings, targetCompany, matchTargetCompany, newProject, reconcileClaimText } from '../lib/domain.mjs';
 import { markdownReport, csvReport } from '../lib/report.mjs';
 
 test('demo has traceable evidence and missing evidence never becomes complete',()=>{
@@ -88,6 +88,19 @@ test('dependent claim variants inherit limitations and preserve alternatives',()
   assert.throws(()=>validateClaims([{...definitions[2],parentNumbers:[]}],definitions[2].text,{requireAll:false}),/引用/);
 });
 
+test('claim dependency is inferred locally across common claim reference forms',()=>{
+  assert.deepEqual(inferClaimDependency('1. 一种通信方法，包括发送数据。','1').parentNumbers,[]);
+  const chinese=inferClaimDependency('4. 根据权利要求1-3中任一项所述的方法，还包括测量信道。','4');
+  assert.equal(chinese.claimType,'dependent');assert.deepEqual(chinese.parentNumbers,['1','2','3']);assert.equal(chinese.dependencyMode,'any');
+  const combined=inferClaimDependency('3. 根据权利要求1和2所述的系统，还包括控制器。','3');
+  assert.deepEqual(combined.parentNumbers,['1','2']);assert.equal(combined.dependencyMode,'all');
+  const english=inferClaimDependency('4. The method according to any one of claims 1 to 3, further comprising scheduling.','4');
+  assert.deepEqual(english.parentNumbers,['1','2','3']);assert.equal(english.dependencyMode,'any');
+  const text='1. 一种装置，包括甲。\n2. 根据权利要求1所述的装置，还包括乙。',parts=splitPatentClaims(text);
+  const claims=validateClaims(parts.map(part=>({number:part.number,text:part.text,features:[{label:`特征${part.number}`,text:part.text}]})),text);
+  assert.equal(claims[0].claimType,'independent');assert.equal(claims[1].claimType,'dependent');assert.deepEqual(claims[1].parentNumbers,['1']);assert.equal(claims[1].dependencySource,'local_rule');
+});
+
 test('out-of-order and absent dependencies are rejected',()=>{
   assert.throws(()=>validateClaims([{number:'1',text:'1. 装置。',parentNumbers:['2'],features:[{label:'装置',text:'1. 装置。'}]}],'1. 装置。'),/引用/);
 });
@@ -102,6 +115,13 @@ test('source snapshots have stable content hashes and safe URLs',()=>{
   const a=source({title:'A',text:'测试证据文本'}),b=source({title:'B',text:'测试证据文本'});
   assert.equal(a.sha256,b.sha256);assert.notEqual(a.id,b.id);
   assert.throws(()=>source({title:'x',text:'text',url:'javascript:alert(1)'}),/有效/);
+});
+
+test('editing one claim preserves every unchanged decomposition and mapping',()=>{
+  const original='1. 一种装置，包括甲模块。\n2. 根据权利要求1所述的装置，还包括乙模块。\n3. 根据权利要求2所述的装置，还包括丙模块。',updated='1. 一种装置，包括甲模块。\n2. 根据权利要求1所述的装置，还包括修改后的乙模块。\n3. 根据权利要求2所述的装置，还包括丙模块。',project=newProject({title:'增量编辑',claimText:original});
+  project.claims=validateClaims(splitPatentClaims(original).map(claim=>({number:claim.number,text:claim.text,features:[{label:`特征${claim.number}`,text:claim.text}]})),original);project.claimsApproved=true;project.claimsApprovedAt='2026-09-20T00:00:00.000Z';project.claimsApprovedBy='team';project.mappings=project.claims.map(claim=>({id:`M${claim.number}`,claimId:claim.id,featureId:claim.features[0].id,productId:'P1',status:'unknown',evidence:[]}));
+  const summary=reconcileClaimText(project,updated);
+  assert.deepEqual(summary.changedNumbers,['2']);assert.deepEqual(summary.pendingNumbers,['2']);assert.deepEqual(summary.preservedNumbers,['1','3']);assert.equal(summary.archivedMappings,1);assert.deepEqual(project.claims.map(claim=>claim.number),['1','3']);assert.deepEqual(project.mappings.map(mapping=>mapping.id),['M1','M3']);assert.deepEqual(project.mappingHistory.at(-1).mappings.map(mapping=>mapping.id),['M2']);assert.equal(project.claimsApproved,false);assert.equal(project.claimTextHistory.length,1);
 });
 
 test('target companies normalize lists and match formal names or aliases',()=>{

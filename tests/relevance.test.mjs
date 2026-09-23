@@ -1,0 +1,77 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { once } from 'node:events';
+import { createApp } from '../server.mjs';
+import { createDemo } from '../lib/demo.mjs';
+import { id, now } from '../lib/domain.mjs';
+import { RELEVANCE_TIERS, relevanceTier, relevanceScore } from '../public/relevance.js';
+import { patentTheme, groupPatentThemes } from '../public/theme.js';
+import { syncEvidenceCase } from '../lib/evidence-case.mjs';
+
+test('Agent result controls relevance tier and score despite a high local retrieval score',()=>{
+  const candidate={score:98,priority:'high',relationGroupCoverage:3,matchedIndependentClaimNumbers:['1'],matchedDependentClaimNumbers:['2']},evidenceQuality={score:99,sourcePriority:'P0'};
+  assert.equal(relevanceTier(null),'pending');
+  assert.equal(relevanceTier({tier:'low',provider:'local'}),'pending');
+  assert.equal(relevanceTier({tier:'unrelated'}),'unrelated');
+  assert.equal(relevanceTier({tier:'low'}),'low');
+  assert.equal(relevanceScore({candidate,evidenceQuality}),49);
+  assert.equal(relevanceScore({triage:{tier:'unrelated',quotes:['generic wireless quotation']},candidate,evidenceQuality}),0);
+  assert.ok(relevanceScore({triage:{tier:'unrelated',provider:'local'},candidate,evidenceQuality})>0);
+  assert.equal(relevanceTier({tier:'medium'}),'medium_screening');
+  assert.ok(relevanceScore({triage:{tier:'medium'},candidate,evidenceQuality})>=60);
+  assert.ok(relevanceScore({triage:{tier:'medium'},candidate,evidenceQuality})<=69);
+  assert.equal(relevanceTier({tier:'medium',provider:'dual_agent',decision:'approve'}),'medium');
+  assert.equal(relevanceTier({tier:'low',provider:'dual_agent',decision:'downgrade',submitterTier:'medium'}),'medium_disputed');
+  assert.equal(relevanceTier({tier:'unrelated',provider:'dual_agent',decision:'reject',submitterTier:'medium'}),'medium_disputed');
+  assert.equal(relevanceTier({tier:'low',provider:'dual_agent',decision:'downgrade',submitterTier:'low'}),'low');
+  assert.ok(relevanceScore({triage:{tier:'low',provider:'dual_agent',decision:'downgrade',submitterTier:'medium'},candidate,evidenceQuality})>=50);
+  assert.equal(relevanceTier({tier:'high'}),'high');
+  assert.ok(relevanceScore({triage:{tier:'high'},candidate,evidenceQuality})>=80);
+});
+
+test('patent themes use the title first, then the independent claim, and group counts',()=>{
+  assert.equal(patentTheme({title:'一种数据发送方法、装置及设备',technicalFocus:'5G NR'}),'数据传输与协议类');
+  assert.equal(patentTheme({title:'一种通信方法及装置',claimText:'1. 一种方法，包括对用户设备分配无线资源。',technicalFocus:'5G NR'}),'资源分配与调度类');
+  assert.equal(patentTheme({title:'一种天线装置',reviewTheme:'射频器件类'}),'射频器件类');
+  const groups=groupPatentThemes([{patent:{title:'一种天线'},items:[{}],summary:{relations:2,high:1,medium:0,low:1}},{patent:{title:'一种数据发送方法'},items:[{}],summary:{relations:1,high:0,medium:1,low:0}}]);
+  assert.deepEqual(groups.map(group=>[group.name,group.relations,group.high,group.medium,group.low]),[['天线与波束类',2,1,0,1],['数据传输与协议类',1,0,1,0]]);
+  const sameTheme=groupPatentThemes([{projectId:'low',patent:{title:'一种天线装置'},items:[{}],summary:{high:1,medium:0,low:4}},{projectId:'high',patent:{title:'天线系统'},items:[{}],summary:{high:2,medium:0,low:0}},{projectId:'medium',patent:{title:'天线馈电方法'},items:[{}],summary:{high:1,medium:1,low:0}}]);
+  assert.deepEqual(sameTheme[0].patents.map(patent=>patent.projectId),['high','medium','low']);
+});
+
+test('monitoring groups use each patent’s own Agent result, not another patent’s global result',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-relevance-test-')),app=createApp({directory,seed:false,scannerOptions:{autoStart:false}});
+  app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
+  t.after(async()=>{await new Promise(resolve=>app.server.close(resolve));app.scanner.close();app.store.close();rmSync(directory,{recursive:true,force:true});});
+  const first=createDemo(),second=createDemo();first.isDemo=false;second.isDemo=false;first.patentNumber='CN115866724B';second.patentNumber='US8711812B2';app.store.saveProject(first);app.store.saveProject(second);
+  const base=`http://127.0.0.1:${app.server.address().port}`;
+  let metadataResponse=await fetch(base+`/api/projects/${first.id}`,{method:'PATCH',headers:{'Content-Type':'application/json','X-App-Token':app.token,'X-Project-Version':first.updatedAt},body:JSON.stringify({reviewTheme:'节能与功率控制类',reviewOwner:'秦工'})});assert.equal(metadataResponse.status,200);
+  const saved=await metadataResponse.json();assert.equal(saved.reviewTheme,'节能与功率控制类');assert.equal(saved.reviewOwner,'秦工');assert.equal(saved.claimsApproved,first.claimsApproved);
+  metadataResponse=await fetch(base+'/api/portfolio',{headers:{'X-App-Token':app.token}});assert.equal(metadataResponse.status,200);assert.equal((await metadataResponse.json()).patents.find(patent=>patent.id===first.id).theme,'节能与功率控制类');
+  const stamp=now(),scanId=id(),item={id:scanId,title:'Ericsson whitepaper',url:'https://www.ericsson.com/test',canonicalUrl:'https://www.ericsson.com/test',domain:'www.ericsson.com',text:'Generic radio whitepaper',sha256:'relevance-test',kind:'web_extract',sourceType:'whitepaper',lane:'targeted',query:'wireless',company:'Ericsson',inScope:true,capturedAt:stamp,firstSeenAt:stamp,lastSeenAt:stamp,seenCount:1,status:'new',suspicious:false,evidenceQuality:{accepted:true,score:96},screening:[{projectId:first.id,patentNumber:first.patentNumber,title:first.title,status:'candidate',score:78,priority:'high'},{projectId:second.id,patentNumber:second.patentNumber,title:second.title,status:'candidate',score:70,priority:'high'}],patentStates:{[first.id]:{triage:{tier:'unrelated',provider:'deepseek',reason:'No supporting quotation'}}},triage:{tier:'medium',provider:'deepseek',patentProjectIds:[second.id],reason:'Separate patent match'}};
+  app.store.saveScanItem(item);
+  const response=await fetch(base+'/api/monitoring',{headers:{'X-App-Token':app.token}});assert.equal(response.status,200);
+  const monitoring=await response.json(),firstGroup=monitoring.patentGroups.find(group=>group.projectId===first.id),secondGroup=monitoring.patentGroups.find(group=>group.projectId===second.id);
+  assert.deepEqual({high:firstGroup.active.high,medium:firstGroup.active.medium,pending:firstGroup.active.pending,low:firstGroup.active.low,unrelated:firstGroup.active.unrelated},{high:0,medium:0,pending:0,low:0,unrelated:1});
+  assert.deepEqual({high:secondGroup.active.high,medium:secondGroup.active.medium,medium_screening:secondGroup.active.medium_screening,pending:secondGroup.active.pending,low:secondGroup.active.low,unrelated:secondGroup.active.unrelated},{high:0,medium:0,medium_screening:1,pending:0,low:0,unrelated:0});
+  assert.deepEqual(monitoring.stats.activeTierCounts,{high:0,medium:0,medium_screening:1,medium_disputed:0,pending:0,low:0,unrelated:1});
+  app.store.saveScanItem({...item,id:id(),title:'未完成 Agent 审查的资料',url:'https://www.ericsson.com/pending',canonicalUrl:'https://www.ericsson.com/pending',sha256:'pending-relevance-test',screening:[item.screening[0]],patentStates:{},triage:null});
+  const refreshed=await (await fetch(base+'/api/monitoring',{headers:{'X-App-Token':app.token}})).json();
+  assert.deepEqual(refreshed.stats.activeTierCounts,{high:0,medium:0,medium_screening:1,medium_disputed:0,pending:1,low:0,unrelated:1});
+  assert.equal(refreshed.patentGroups.find(group=>group.projectId===first.id).active.pending,1);
+  const legacy={...item,id:id(),title:'粗筛中相关但复核降级的旧线索',url:'https://www.ericsson.com/disputed',canonicalUrl:'https://www.ericsson.com/disputed',sha256:'disputed-relevance-test',screening:[item.screening[0]],patentStates:{[first.id]:{status:'reviewed',triage:{tier:'low',provider:'dual_agent',decision:'downgrade',reason:'仍需人工确认'},agentAssessments:[{agentRole:'submitter',tier:'medium',assessedAt:stamp},{agentRole:'reviewer',tier:'low',decision:'downgrade',assessedAt:stamp}]}},triage:null};
+  app.store.saveScanItem(legacy);
+  const legacySummary=app.store.scanItemSummary(legacy.id);
+  assert.equal(legacySummary.summaryVersion,4);
+  assert.equal(legacySummary.patentStates[first.id].triage.submitterTier,'medium');
+  const disputed=await (await fetch(base+'/api/monitoring',{headers:{'X-App-Token':app.token}})).json();
+  assert.equal(disputed.patentGroups.find(group=>group.projectId===first.id).active.medium_disputed,1);
+  assert.equal(RELEVANCE_TIERS.reduce((sum,tier)=>sum+disputed.stats.activeTierCounts[tier],0),4);
+  item.suspicious=true;item.screening=[...Array.from({length:13},()=>({...item.screening[0]})),item.screening[1]];app.store.saveScanItem(item);
+  const evidence=syncEvidenceCase(app.store,item,'relevance-test');assert.equal(evidence.candidates.length,14);
+  const reviewResponse=await fetch(base+'/api/review-cases',{headers:{'X-App-Token':app.token}});assert.equal(reviewResponse.status,200);
+  const review=(await reviewResponse.json()).cases.find(row=>row.id===evidence.id);assert.equal(review.candidates.length,14);assert.ok(review.candidates.some(candidate=>candidate.projectId===second.id));assert.equal(review.patentStates[first.id].triage.tier,'unrelated');
+});

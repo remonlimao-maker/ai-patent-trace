@@ -6,10 +6,11 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Store } from '../lib/store.mjs';
 import { Agent } from '../lib/agent.mjs';
-import { newProject, targetCompany } from '../lib/domain.mjs';
+import { newProject, targetCompany, splitPatentClaims, validateClaims, reconcileClaimText } from '../lib/domain.mjs';
 
 function context(t){const directory=mkdtempSync(join(tmpdir(),'patent-agent-test-'));const store=new Store(directory);t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});return store;}
 async function wait(store,id){for(let i=0;i<100;i++){const r=store.run(id);if(['completed','failed','cancelled'].includes(r.status))return r;await delay(10);}throw new Error('Test run timed out');}
+async function waitBatch(agent){for(let i=0;i<200;i++){const batch=agent.batchStatus();if(['completed','failed','cancelled'].includes(batch?.status))return batch;await delay(10);}throw new Error('Batch run timed out');}
 const claimText='1. 一种设备，包括压力传感器。';
 const config=()=>({apiKey:'test-key',model:'test-model',tavilyKey:'test-search',apiStyle:'responses'});
 test('real discovery executes parse → search → candidate → compare → supplement',async t=>{
@@ -73,6 +74,30 @@ test('incremental claim parsing saves progress and resumes without repeating com
   const first=new Agent(store,config,{modelFactory:(_c,_s,onCall)=>({json:async(_task,data,_schema,name)=>{firstCalls.push(name);onCall('model');if(name==='patent_claim_2')throw new Error('temporary model failure');return {parentNumbers:[],dependencyMode:'all',features:[{label:'装置',text:data.claimText}]};}})});
   let run=first.start(p.id,'parse'),result=await wait(store,run.id);assert.equal(result.status,'failed');assert.deepEqual(firstCalls,['patent_claim_1','patent_claim_2']);assert.equal(store.project(p.id).claims.length,1);assert.match(result.error,/已保存 1 项/);
   const resumedCalls=[];
-  const resumed=new Agent(store,config,{modelFactory:(_c,_s,onCall)=>({json:async(_task,data,_schema,name)=>{resumedCalls.push(name);onCall('model');const number=data.claimNumber;return {parentNumbers:number==='2'?['1']:number==='3'?['2']:[],dependencyMode:'all',features:[{label:`特征${number}`,text:data.claimText}]};}})});
-  run=resumed.start(p.id,'parse');result=await wait(store,run.id);assert.equal(result.status,'completed');assert.deepEqual(resumedCalls,['patent_claim_2','patent_claim_3']);assert.equal(store.project(p.id).claims.length,3);
+  const resumed=new Agent(store,config,{modelFactory:(_c,_s,onCall)=>({json:async(_task,data,_schema,name)=>{resumedCalls.push(name);onCall('model');return {parentNumbers:[],dependencyMode:'any',features:[{label:`特征${data.claimNumber}`,text:data.claimText}]};}})});
+  run=resumed.start(p.id,'parse');result=await wait(store,run.id);assert.equal(result.status,'completed');assert.deepEqual(resumedCalls,['patent_claim_2','patent_claim_3']);const saved=store.project(p.id);assert.equal(saved.claims.length,3);assert.deepEqual(saved.claims[1].parentNumbers,['1']);assert.deepEqual(saved.claims[2].parentNumbers,['2']);assert.equal(saved.claims[1].dependencySource,'local_rule');
+});
+
+test('batch decomposition skips a failed patent and continues with the remaining patents',async t=>{
+  const store=context(t),failed=store.saveProject(newProject({title:'Failed patent',patentNumber:'CN-FAIL',claimText:'1. 一种甲装置，包括甲模块。'})),successful=store.saveProject(newProject({title:'Successful patent',patentNumber:'CN-OK',claimText:'1. 一种乙装置，包括乙模块。'}));
+  const calls=[];
+  const agent=new Agent(store,config,{modelFactory:(_settings,_signal,onCall)=>({json:async(_task,data,_schema,name)=>{calls.push(name);onCall('model');if(data.claimText.includes('甲装置'))throw new Error('temporary upstream failure');return {features:[{label:'乙装置',text:data.claimText}]};}})});
+  const started=agent.startParseBatch([failed.id,successful.id]);assert.equal(started.total,2);assert.equal(agent.busy(),true);
+  const batch=await waitBatch(agent);assert.equal(batch.status,'completed');assert.equal(batch.completed,1);assert.equal(batch.failed,1);assert.equal(batch.modelCalls,2);assert.equal(batch.items[0].status,'failed');assert.equal(batch.items[1].status,'completed');assert.equal(store.project(failed.id).claims.length,0);assert.equal(store.project(successful.id).claims.length,1);assert.deepEqual(calls,['patent_claim_1','patent_claim_1']);assert.equal(agent.busy(),false);
+});
+
+test('single-patent decomposition preserves unrelated scan screening and review state',async t=>{
+  const store=context(t),selected=store.saveProject(newProject({title:'Selected patent',patentNumber:'CN-ONE',claimText})),other=store.saveProject(newProject({title:'Other patent',patentNumber:'CN-TWO',claimText:'1. 一种通信设备，包括无线模块。'})),capturedAt=new Date().toISOString();
+  store.saveScanItem({id:'scan-preserve',title:'Existing public clue',url:'https://example.com/clue',canonicalUrl:'https://example.com/clue',domain:'example.com',text:'A public product document.',sha256:'scan-preserve-sha',kind:'web_extract',sourceType:'manual',lane:'targeted',query:'',targetCompanyId:null,company:'Example',inScope:true,publishedDate:'',capturedAt,firstSeenAt:capturedAt,lastSeenAt:capturedAt,seenCount:1,status:'new',suspicious:false,screening:[{projectId:other.id,patentNumber:other.patentNumber,title:other.title,score:0.7,status:'candidate'}],patentStates:{[other.id]:{status:'ignored',triage:{tier:'high'},agentAssessments:[],suspicious:false,updatedAt:capturedAt}}});
+  const scanUpdatedAt=store.scanItem('scan-preserve').updatedAt;
+  const agent=new Agent(store,config,{modelFactory:(_settings,_signal,onCall)=>({json:async(_task,data)=>{onCall('model');return {features:[{label:'压力传感器',text:data.claimText}]};}})});
+  const run=agent.start(selected.id,'parse'),result=await wait(store,run.id);assert.equal(result.status,'completed');
+  const item=store.scanItems().find(value=>value.id==='scan-preserve');assert.equal(item.updatedAt,scanUpdatedAt);assert.ok(item.screening.some(row=>row.projectId===other.id));assert.equal(item.patentStates[other.id].status,'ignored');assert.equal(item.patentStates[other.id].triage.tier,'high');
+});
+
+test('continuing after a one-claim source edit calls the model only for that claim',async t=>{
+  const store=context(t),original='1. 一种装置，包括甲模块。\n2. 根据权利要求1所述的装置，还包括乙模块。\n3. 根据权利要求2所述的装置，还包括丙模块。',updated='1. 一种装置，包括甲模块。\n2. 根据权利要求1所述的装置，还包括修改后的乙模块。\n3. 根据权利要求2所述的装置，还包括丙模块。',project=newProject({title:'One claim edit',claimText:original});
+  project.claims=validateClaims(splitPatentClaims(original).map(claim=>({number:claim.number,text:claim.text,features:[{label:`特征${claim.number}`,text:claim.text}]})),original);reconcileClaimText(project,updated);store.saveProject(project);const calls=[];
+  const agent=new Agent(store,config,{modelFactory:(_settings,_signal,onCall)=>({json:async(_task,data,_schema,name)=>{calls.push(name);onCall('model');return {features:[{label:'修改后的乙模块',text:data.claimText}]};}})});
+  const run=agent.start(project.id,'parse'),result=await wait(store,run.id);assert.equal(result.status,'completed');assert.deepEqual(calls,['patent_claim_2']);assert.equal(result.calls.model,1);assert.deepEqual(store.project(project.id).claims.map(claim=>claim.number),['1','2','3']);
 });

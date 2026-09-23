@@ -32,6 +32,9 @@ rsync -az --delete-delay \
   --exclude='data/' \
   --exclude='backups/' \
   --exclude='coverage/' \
+  --exclude='.chart-data-*/' \
+  --exclude='.codex-build/' \
+  --exclude='artifacts/' \
   --exclude='.DS_Store' \
   --exclude='*.log' \
   -e "$RSYNC_SSH" \

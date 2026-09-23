@@ -4,6 +4,9 @@ node_modules/
 .DS_Store
 *.log
 coverage/
+.chart-data-*/
+.codex-build/
+artifacts/
 .venv/
 __pycache__/
 *.pyc

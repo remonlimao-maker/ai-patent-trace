@@ -1,0 +1,12 @@
+[Unit]
+Description=Check AI Patent Trace legacy review handoff every two minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitInactiveSec=2min
+AccuracySec=15s
+Persistent=true
+Unit=ai-patent-trace-post-legacy.service
+
+[Install]
+WantedBy=timers.target

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ModelClient, SearchClient, obj, str, validateSchema, verifyModelConnection } from '../lib/providers.mjs';
+import { ModelClient, SearchClient, modelRequestTimeout, obj, str, validateSchema, verifyModelConnection } from '../lib/providers.mjs';
 
 const settings={baseUrl:'https://api.openai.com/v1',apiKey:'test-secret',model:'test-model',apiStyle:'responses'};
 test('Responses adapter sends strict JSON schema and does not store responses',async t=>{
@@ -22,6 +22,24 @@ test('GLM 5.3 adapter enables thinking while preserving JSON mode',async t=>{
   assert.equal(url,'https://open.bigmodel.cn/api/paas/v4/chat/completions');
   assert.deepEqual(body.thinking,{type:'enabled'});
   assert.equal(body.response_format.type,'json_object');
+  assert.equal(modelRequestTimeout({provider:'zhipu_glm'}),300000);
+  assert.equal(modelRequestTimeout({provider:'deepseek'}),120000);
+});
+test('GLM 5.3 reviewer uses its supported bounded low-reasoning mode',async t=>{
+  let body;
+  t.mock.method(globalThis,'fetch',async(_url,opts)=>{body=JSON.parse(opts.body);return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"message":"ok"}'}}]}));});
+  await new ModelClient({...settings,provider:'zhipu_glm',baseUrl:'https://open.bigmodel.cn/api/paas/v4',model:'glm-5.3',apiStyle:'chat'}).json('task',{},obj({message:str}),'review',{thinking:'enabled',reasoningEffort:'low',maxTokens:4096,timeoutMs:120000});
+  assert.deepEqual(body.thinking,{type:'enabled'});assert.equal(body.reasoning_effort,'low');assert.equal(body.max_tokens,4096);assert.equal(body.temperature,undefined);
+});
+test('GLM 5.3 adapter prevents unsupported disabled-thinking requests',async t=>{
+  let body;
+  t.mock.method(globalThis,'fetch',async(_url,opts)=>{body=JSON.parse(opts.body);return new Response(JSON.stringify({choices:[{finish_reason:'stop',message:{content:'{"message":"ok"}'}}]}));});
+  await new ModelClient({...settings,provider:'zhipu_glm',baseUrl:'https://open.bigmodel.cn/api/paas/v4',model:'glm-5.3',apiStyle:'chat'}).json('task',{},obj({message:str}),'review',{thinking:'disabled'});
+  assert.deepEqual(body.thinking,{type:'enabled'});assert.equal(body.reasoning_effort,'low');
+});
+test('model timeout names the slow provider and preserves a resumable instruction',async t=>{
+  const timeout=new Error('timed out');timeout.name='TimeoutError';t.mock.method(globalThis,'fetch',async()=>{throw timeout;});
+  await assert.rejects(()=>new ModelClient({...settings,provider:'zhipu_glm',model:'glm-5.3',apiStyle:'chat'}).json('task',{},obj({message:str})),/智谱 GLM glm-5\.3 请求超过 300 秒.*补齐双 Agent 审查/);
 });
 test('GLM connection verification uses the fast official model availability endpoint',async t=>{
   let url,method;t.mock.method(globalThis,'fetch',async(u,options)=>{url=u;method=options.method;return new Response(JSON.stringify({data:[{id:'glm-5.3'},{id:'glm-5.3-flash'}]}));});
