@@ -70,6 +70,8 @@ test('monitoring groups use each patent’s own Agent result, not another patent
   const disputed=await (await fetch(base+'/api/monitoring',{headers:{'X-App-Token':app.token}})).json();
   assert.equal(disputed.patentGroups.find(group=>group.projectId===first.id).active.medium_disputed,1);
   assert.equal(RELEVANCE_TIERS.reduce((sum,tier)=>sum+disputed.stats.activeTierCounts[tier],0),4);
+  const disputedEvidence=syncEvidenceCase(app.store,app.store.scanItem(legacy.id),'disputed-review-test');assert.equal(disputedEvidence.currentSuspicious,false);
+  const disputedReview=await (await fetch(base+'/api/review-cases',{headers:{'X-App-Token':app.token}})).json();assert.ok(disputedReview.cases.find(row=>row.id===disputedEvidence.id)?.patentStates?.[first.id]);assert.ok(disputedReview.stats.todo>=1);
   item.suspicious=true;item.screening=[...Array.from({length:13},()=>({...item.screening[0]})),item.screening[1]];app.store.saveScanItem(item);
   const evidence=syncEvidenceCase(app.store,item,'relevance-test');assert.equal(evidence.candidates.length,14);
   const reviewResponse=await fetch(base+'/api/review-cases',{headers:{'X-App-Token':app.token}});assert.equal(reviewResponse.status,200);

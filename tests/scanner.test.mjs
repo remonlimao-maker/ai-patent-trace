@@ -267,7 +267,7 @@ test('AI scanner plans queries, extracts a snapshot and stores only verified sus
   assert.equal(run.status,'completed');assert.equal(run.calls.model,4);assert.equal(run.calls.submitter,3);assert.equal(run.calls.reviewer,1);assert.ok(run.calls.extract>=1);assert.equal(run.counts.suspicious,1);assert.equal(run.counts.approved,1);assert.equal(run.counts.screened,7);
   const [item]=store.scanItems();assert.equal(item.kind,'web_extract');assert.equal(item.suspicious,true);assert.equal(item.triage.tier,'high');assert.equal(item.triage.provider,'dual_agent');assert.equal(item.triage.decision,'approve');assert.equal(item.agentAssessments.length,8);assert.deepEqual(item.triage.quotes,[quote]);assert.deepEqual(item.triage.patentProjectIds,[selectedProjectId]);assert.match(item.text,/X100 terminal receives RRC/);assert.match(item.url,/docs\.acme\.example/);
   const archiveCatalog=JSON.parse(readFileSync(join(archiveDirectory,'catalog.json'),'utf8')),selectedCopy=archiveCatalog.documents[0].copies.find(copy=>copy.projectId===project.id),readable=readFileSync(join(archiveDirectory,selectedCopy.directory,'00-疑似侵权线索说明.md'),'utf8');assert.match(readable,/双 Agent 通过/);assert.match(readable,/X100 terminal receives RRC/);assert.match(readable,/https:\/\/docs\.acme\.example/);
-  const [evidence]=store.evidenceCases();assert.equal(evidence.scanItemId,item.id);assert.equal(evidence.snapshots[0].text,item.text);assert.equal(evidence.consensus.provider,'dual_agent');assert.equal(evidence.humanReview.status,'pending');assert.equal(evidence.assessments.length,8);assert.ok(evidence.assessments.every(row=>row.provider==='deepseek'));assert.equal(evidence.assessments.filter(row=>row.agentRole==='reviewer').length,1);
+  const [evidence]=store.evidenceCases();assert.equal(evidence.scanItemId,item.id);assert.equal(evidence.snapshots[0].text,item.text);assert.equal(evidence.consensus.provider,'dual_agent');assert.equal(evidence.humanReview.status,'pending');assert.equal(evidence.assessments.length,9);assert.equal(evidence.assessments.filter(row=>row.provider==='deepseek').length,8);assert.equal(evidence.assessments.filter(row=>row.agentRole==='reviewer').length,1);assert.equal(evidence.assessments.filter(row=>row.agentRole==='gate').length,1);
 });
 
 test('single-patent scan searches the web and exposes only the selected patent to both Agents',async t=>{
@@ -380,7 +380,7 @@ test('one reviewer failure is skipped while every remaining clue continues',asyn
   assert.equal(store.scanItem('continue-item').suspicious,true);assert.equal(store.scanItem('skip-item').suspicious,false);assert.equal(scanner.pendingReviewItems().length,1);
 });
 
-test('reviewer rejection blocks a submitter candidate from the evidence-case table',async t=>{
+test('reviewer rejection creates a pending human-review entry without marking the clue approved',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-dual-agent-reject-')),store=new Store(directory);
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   const project={...createDemo(),isDemo:false,claimsApproved:true,products:[],mappings:[],mappingHistory:[],patentNumber:'CN-GATE-001'};store.saveProject(project);indexPatent(store,project);
@@ -389,13 +389,13 @@ test('reviewer rejection blocks a submitter candidate from the evidence-case tab
   const modelFactory=(_settings,_signal,onCall)=>({json:async(_task,data,_schema,name)=>{
     onCall('model');
     if(name==='scanner_query_plan')return {queries:[{query:'Gate Devices X2 product manual',lane:'targeted',targetCompanyId:company.id,rationale:'测试门禁'}]};
-    if(name==='scanner_document_screening')return {items:data.documents.map(document=>({itemId:document.itemId,tier:'high',reason:'初筛提交该候选。',productName:'terminal',model:'X2',version:'',patentProjectIds:[document.candidatePatents[0].projectId],quotes:[quote],gaps:['核对版本']}))};
+    if(name==='scanner_document_screening')return {items:data.documents.map(document=>({itemId:document.itemId,tier:'medium',reason:'初筛提交该候选。',productName:'terminal',model:'X2',version:'',patentProjectIds:[document.candidatePatents[0].projectId],quotes:[quote],gaps:['核对版本']}))};
     return {items:data.documents.map(document=>({itemId:document.itemId,decision:'reject',tier:'low',reason:'型号上下文不足，拒绝提交。',productName:'',model:'',version:'',patentProjectIds:[],quotes:[],gaps:['补充官方型号资料']}))};
   }});
   const searchFactory=(_key,_signal,onCall)=>({search:async()=>{onCall('search');return [{title:'Gate X2 Manual',url:'https://docs.gate.example/x2',text:`Public technical manual. ${quote}`,kind:'web_extract',score:.95,publishedDate:'2026-09-01'}];}});
   const getSettings=provider=>provider==='deepseek'?{tavilyKey:'search',apiKey:'deepseek-key',model:'deepseek-test',provider:'deepseek',apiStyle:'chat'}:{tavilyKey:'search',agentRouting:{submitterProvider:'deepseek',reviewerProvider:'deepseek'}};
   const scanner=new Scanner(store,getSettings,{autoStart:false,searchFactory,modelFactory});t.after(()=>scanner.close());scanner.saveConfig({targeted:true,broad:false,maxQueries:2,maxResults:2,sourceTypes:['official_document','manual'],aiReviewLimit:5});
   let run=scanner.start('manual');run=await waitFor(()=>{const current=store.scanRun(run.id);return ['completed','failed'].includes(current.status)?current:null;});
-  assert.equal(run.status,'completed');assert.equal(run.counts.verified,1);assert.equal(run.counts.approved,0);assert.equal(run.counts.suspicious,0);assert.equal(store.evidenceCases().length,0);
+  assert.equal(run.status,'completed');assert.equal(run.counts.verified,1);assert.equal(run.counts.approved,0);assert.equal(run.counts.suspicious,0);assert.equal(store.evidenceCases().length,1);assert.equal(store.evidenceCases()[0].currentSuspicious,false);assert.equal(store.evidenceCases()[0].humanReview.status,'pending');
   const [item]=store.scanItems();assert.equal(item.suspicious,false);assert.equal(item.triage.decision,'reject');assert.equal(item.agentAssessments.length,2);
 });

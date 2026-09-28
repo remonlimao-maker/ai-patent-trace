@@ -81,8 +81,8 @@ export function createApp(options={}) {
   let scanner;const agent=new Agent(store,settings.get,{...(options.agentOptions || {}),canStart:()=>!scanner?.busy()});
   scanner=new Scanner(store,settings.get,{...(options.scannerOptions || {}),canStart:()=>!agent.busy()});
   // Reviews are synchronized when scan results are saved. Startup only repairs
-  // legacy suspicious records with no evidence case instead of loading the
-  // entire full-text corpus on every restart.
+  // legacy approved or disputed records with no evidence case instead of
+  // loading the entire full-text corpus on every restart.
   for(const item of store.scanItemsMissingEvidenceCases())syncEvidenceCase(store,item);
   const token=randomBytes(32).toString('hex');
   const claimProgress=p=>{let total,error='',claimSets=[];try{const candidates=claimSetCandidates(p.claimText);if(candidates.length>1){claimSets=candidates.map(({id,label,language,count,preview,kind,note})=>({id,label,language,count,preview,kind,note}));return {completed:p.claims.length,total:0,complete:false,error:'',needsSelection:true,claimSets};}total=splitPatentClaims(p.claimText).length;}catch(cause){total=p.claims.length;error=cause instanceof AppError?cause.message:'没有识别出可拆解的权利要求，请检查导入内容';}return {completed:p.claims.length,total,complete:Boolean(total && p.claims.length===total),error,needsSelection:false,claimSets};};
@@ -159,7 +159,7 @@ export function createApp(options={}) {
   };
   const monitoringPatent=projectId=>{const data=monitoringSets(),items=[],ignoredItems=[],historyItems=[];for(const item of data.matchedItems){const candidate=data.candidateRows(item).find(row=>row.projectId===projectId);if(!candidate)continue;const status=data.relationStatus(item,candidate);if(status==='promoted'||status==='reviewed')continue;const state=item.patentStates?.[projectId],relation={...item,screening:[candidate],patentStates:state?{[projectId]:state}:{}};(status==='history'?historyItems:status==='ignored'?ignoredItems:items).push(relation);}return {projectId,revision:`${data.scope.updatedAt || ''}:${data.allItems.reduce((latest,item)=>String(item.updatedAt || item.capturedAt || '')>latest?String(item.updatedAt || item.capturedAt):latest,'')}:${data.reviewedItems.length}`,items,ignoredItems,historyItems};};
   const reviewCaseSummaries=()=>{const scope=store.scope(),scanById=new Map(store.scanItemSummaries().map(scan=>[scan.id,scan])),reviewsByCase=new Map();for(const review of store.evidenceRelationReviews()){const reviews=reviewsByCase.get(review.evidenceCaseId) || {};reviews[review.projectId]=review;reviewsByCase.set(review.evidenceCaseId,reviews);}return store.evidenceCaseSummaries().map(summary=>{const scan=scanById.get(summary.scanItemId);if(scan){summary.candidates=scan.screening || summary.candidates;summary.patentStates=scan.patentStates || {};}summary.patentReviews=reviewsByCase.get(summary.id) || {};summary.historySuccessProjectIds=(summary.candidates || []).filter(candidate=>historySuccessGroup(scope,candidate.projectId,scan || summary)).map(candidate=>candidate.projectId);return summary;});};
-  const reviewProjectIds=item=>{const ids=new Set([...(item.currentTriage?.patentProjectIds || []),...Object.keys(item.patentReviews || {})]);if(!ids.size)for(const candidate of item.candidates || [])if(candidate.projectId)ids.add(candidate.projectId);return [...ids];};
+  const reviewProjectIds=item=>{const ids=new Set([...(item.currentTriage?.patentProjectIds || []),...Object.keys(item.patentReviews || {})]);for(const [projectId,state] of Object.entries(item.patentStates || {}))if(relevanceTier(state?.triage)==='medium_disputed')ids.add(projectId);if(!ids.size)for(const candidate of item.candidates || [])if(candidate.projectId)ids.add(candidate.projectId);return [...ids];};
   const reviewCases=()=>{
     const cases=reviewCaseSummaries(),relations=cases.flatMap(item=>reviewProjectIds(item).map(projectId=>({item,projectId,review:item.patentReviews?.[projectId]?.humanReview || emptyHumanReview(),historical:item.historySuccessProjectIds.includes(projectId)}))),activeRelations=relations.filter(row=>!row.historical),statuses=activeRelations.map(row=>row.review.status),stages=activeRelations.map(row=>reviewWorkflowStage(row.review));
     return {cases,library:evidenceLibrarySummary(store),stats:{total:activeRelations.length,history:relations.filter(row=>row.historical).length,pending:statuses.filter(value=>value==='pending').length,inReview:statuses.filter(value=>['in_review','needs_evidence','escalated'].includes(value)).length,
@@ -246,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.30',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.31',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){

@@ -36,14 +36,16 @@ test('suspicious findings create versioned evidence packages without overwriting
   const [storedSummary]=store.evidenceCaseSummaries();assert.equal(storedSummary.id,evidence.id);assert.equal(storedSummary.snapshotCount,2);assert.ok(!('snapshots' in storedSummary));
 });
 
-test('startup evidence repair only loads suspicious scans without a case',t=>{
+test('startup evidence repair loads approved and disputed scans without a case',t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-evidence-repair-')),store=new Store(directory);
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
   const pending=suspiciousItem();pending.id='pending-case';pending.canonicalUrl='https://example.com/pending';pending.url=pending.canonicalUrl;pending.sha256='pending-hash';
   const existing=suspiciousItem();existing.id='existing-case';existing.canonicalUrl='https://example.com/existing';existing.url=existing.canonicalUrl;existing.sha256='existing-hash';
   const unrelated=suspiciousItem();unrelated.id='not-suspicious';unrelated.canonicalUrl='https://example.com/unrelated';unrelated.url=unrelated.canonicalUrl;unrelated.sha256='unrelated-hash';unrelated.suspicious=false;
-  store.saveScanItem(pending);store.saveScanItem(existing);store.saveScanItem(unrelated);syncEvidenceCase(store,existing);
-  assert.deepEqual(store.scanItemsMissingEvidenceCases().map(item=>item.id),['pending-case']);
+  const disputed=suspiciousItem();disputed.id='disputed-case';disputed.canonicalUrl='https://example.com/disputed';disputed.url=disputed.canonicalUrl;disputed.sha256='disputed-hash';disputed.suspicious=false;disputed.patentStates={[disputed.screening[0].projectId]:{triage:{tier:'low',provider:'dual_agent',submitterTier:'medium',decision:'downgrade'}}};
+  store.saveScanItem(pending);store.saveScanItem(existing);store.saveScanItem(unrelated);store.saveScanItem(disputed);syncEvidenceCase(store,existing);
+  assert.deepEqual(new Set(store.scanItemsMissingEvidenceCases().map(item=>item.id)),new Set(['pending-case','disputed-case']));
+  assert.ok(syncEvidenceCase(store,disputed));
 });
 
 test('human conclusions require named reviewers and preserve review history',t=>{
