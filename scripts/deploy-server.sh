@@ -50,7 +50,6 @@ fi
 for _ in {1..30}; do
   if docker compose exec -T app node -e "fetch('http://127.0.0.1:4317/login').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))" >/dev/null 2>&1; then
     docker compose ps
-    docker builder prune --force --filter 'until=168h' >/dev/null 2>&1 || true
     echo "部署成功。"
     exit 0
   fi

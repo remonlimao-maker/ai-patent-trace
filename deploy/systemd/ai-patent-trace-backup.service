@@ -9,6 +9,7 @@ Type=oneshot
 User=ubuntu
 WorkingDirectory=/opt/ai-patent-trace
 ExecStart=/opt/ai-patent-trace/scripts/backup-server.sh daily full
+ExecStartPost=-/usr/bin/docker builder prune --force --filter until=168h
 Nice=10
 IOSchedulingClass=idle
 TimeoutStartSec=45min
