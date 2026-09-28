@@ -220,7 +220,7 @@ test('scanner stores classified findings and deduplicates later runs',async t=>{
   const archiveDirectory=join(directory,'chosen-archive');
   scanner.saveConfig({aiAgent:false,archiveFocused:true,archiveDirectory,maxQueries:3,maxResults:2,broadTopics:['wireless modem'],watchDomains:[],sourceTypes:['official_document','expert_blog']});
   let run=scanner.start('manual');run=await waitFor(()=>{const current=store.scanRun(run.id);return ['completed','failed'].includes(current.status)?current:null;});
-  assert.equal(run.status,'completed');assert.equal(store.scanItems().length,2);assert.equal(run.counts.new,2);
+  assert.equal(run.status,'completed');assert.equal(store.scanItems().length,2);assert.equal(run.counts.new,2);assert.equal(run.counts.newClues,2);assert.equal(run.counts.historicalClues,0);
   assert.ok(store.scanItems().some(item=>item.sourceType==='official_document' && item.targetCompanyId===company.id));
   assert.ok(store.scanItems().some(item=>item.sourceType==='expert_blog'));
   assert.ok(store.scanItems().every(item=>item.archive?.rootPath===archiveDirectory));assert.ok(existsSync(join(archiveDirectory,'catalog.json')));
@@ -231,7 +231,7 @@ test('scanner stores classified findings and deduplicates later runs',async t=>{
   assert.equal(classifyPublicSource({title:'Blog analysis',url:'https://notacme.example/post'},company),'expert_blog');
   assert.ok(calls.every(call=>call.options.timeRange===undefined && call.options.maxResults===2));
   let repeated=scanner.start('manual');repeated=await waitFor(()=>{const current=store.scanRun(repeated.id);return ['completed','failed'].includes(current.status)?current:null;});
-  assert.equal(repeated.status,'completed');assert.equal(store.scanItems().length,2);assert.ok(repeated.counts.duplicate>=2);
+  assert.equal(repeated.status,'completed');assert.equal(store.scanItems().length,2);assert.ok(repeated.counts.duplicate>=2);assert.equal(repeated.counts.newClues,0);assert.equal(repeated.counts.historicalClues,2);
 });
 
 test('AI scanner plans queries, extracts a snapshot and stores only verified suspicious evidence',async t=>{
@@ -270,7 +270,7 @@ test('single-patent scan searches the web and exposes only the selected patent t
   const scanner=new Scanner(store,getSettings,{autoStart:false,searchFactory,modelFactory});t.after(()=>{scanner.close();store.close();rmSync(directory,{recursive:true,force:true});});scanner.saveConfig({targeted:true,broad:false,maxQueries:2,maxResults:2,sourceTypes:['official_document','manual'],aiReviewLimit:5});
   let run=scanner.start('single_patent',selected.id);run=await waitFor(()=>{const current=store.scanRun(run.id);return ['completed','failed'].includes(current.status)?current:null;});
   assert.equal(run.status,'completed');assert.equal(run.patentScope.mode,'single');assert.equal(run.patentScope.projectId,selected.id);assert.deepEqual(planPortfolio.map(project=>project.id),[selected.id]);assert.deepEqual([...new Set(submittedPatentIds)],[selected.id]);assert.deepEqual([...new Set(reviewedPatentIds)],[selected.id]);
-  const [item]=store.scanItems();assert.deepEqual(new Set(item.screening.map(row=>row.projectId)),new Set([selected.id,other.id]));assert.deepEqual(item.triage.patentProjectIds,[selected.id]);assert.equal(item.suspicious,true);assert.equal(item.status,'ignored');assert.equal(item.patentStates[selected.id].status,'reviewed');assert.equal(item.patentStates[selected.id].suspicious,true);assert.equal(run.counts.corpusRescreened,1);assert.equal(run.counts.corpusMatched,1);
+  const [item]=store.scanItems();assert.deepEqual(new Set(item.screening.map(row=>row.projectId)),new Set([selected.id,other.id]));assert.deepEqual(item.triage.patentProjectIds,[selected.id]);assert.equal(item.suspicious,true);assert.equal(item.status,'ignored');assert.equal(item.patentStates[selected.id].status,'reviewed');assert.equal(item.patentStates[selected.id].suspicious,true);assert.equal(run.counts.corpusRescreened,1);assert.equal(run.counts.corpusMatched,1);assert.equal(run.counts.newClues,0);assert.equal(run.counts.historicalClues,1);assert.deepEqual(run.evaluation.clueSources,{new:0,historical:1});
 });
 
 test('pending review completes old matched clues without calling search',async t=>{

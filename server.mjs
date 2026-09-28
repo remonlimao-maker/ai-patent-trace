@@ -28,6 +28,7 @@ import { publicEvidenceFeed, setEvidencePublication } from './lib/public-evidenc
 import { PatsnapClient, PATSNAP_PATENT_INFO_URL } from './lib/patsnap.mjs';
 import { createReviewWorkbook, scanReviewRelations, evidenceReviewRelations } from './lib/review-workbook.mjs';
 import { createReviewAssignmentPlan, buildReviewAssignmentReport } from './lib/review-assignment.mjs';
+import { readSystemStatus } from './lib/system-status.mjs';
 
 const ROOT=dirname(fileURLToPath(import.meta.url));
 loadEnv(ROOT);
@@ -242,7 +243,8 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.18',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.19',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
         const input=await body(req);if(typeof input.historySuccessMarkingEnabled!=='boolean')throw new AppError('请选择是否开放“历史已挖杀成功”人工标记按钮');
