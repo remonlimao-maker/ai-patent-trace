@@ -26,7 +26,7 @@ test('monitoring summaries keep list metadata without loading full captured text
   const stamp=new Date().toISOString(),projectId='10000000-0000-4000-8000-000000000001',text='长文正文'.repeat(20000),quote='终端接收配置并发送测量报告';
   store.saveScanItem({id:'large-scan',title:'Large technical manual',url:'https://docs.example.com/large',canonicalUrl:'https://docs.example.com/large',domain:'docs.example.com',text,sha256:'large-scan-sha',kind:'web_extract',sourceType:'manual',lane:'targeted',query:'radio manual',targetCompanyId:null,company:'Example',inScope:true,publishedDate:'2026-09-01',capturedAt:stamp,firstSeenAt:stamp,lastSeenAt:stamp,seenCount:1,status:'new',suspicious:true,evidenceQuality:{accepted:true,score:90,sourcePriority:'P0'},screening:[{projectId,patentNumber:'CN1',title:'Test patent',score:88,status:'candidate',passages:[{section:'Technical operation',similarity:91,matchedLabels:['接收配置'],excerpt:quote,charStart:120,charEnd:140}]}],patentStates:{[projectId]:{status:'reviewed',triage:{tier:'high',reason:'原文可核验',quotes:[quote]},agentAssessments:[{agentRole:'reviewer',tier:'high'}],suspicious:true,updatedAt:stamp}},triage:{tier:'high',reason:'双 Agent 通过',quotes:[quote]},agentAssessments:[{agentRole:'submitter',tier:'high',reason:'初筛通过'}]});
   const [summary]=store.scanItemSummaries(),full=store.scanItem('large-scan');
-  assert.equal(summary.summaryVersion,4);assert.equal('text' in summary,false);assert.equal(summary.textPreview.length,500);assert.equal(summary.triage.reason,'双 Agent 通过');assert.equal(summary.agentAssessmentCount,1);assert.equal('agentAssessments' in summary,false);assert.equal(summary.patentStates[projectId].triage.tier,'high');assert.equal('agentAssessments' in summary.patentStates[projectId],false);assert.equal(summary.screening[0].passages[0].section,'Technical operation');assert.equal('excerpt' in summary.screening[0].passages[0],false);assert.ok(JSON.stringify(summary).length<5000);assert.equal(full.text,text);assert.equal(full.screening[0].passages[0].excerpt,quote);
+  assert.equal(summary.summaryVersion,5);assert.equal('text' in summary,false);assert.equal(summary.textPreview.length,500);assert.equal(summary.triage.reason,'双 Agent 通过');assert.equal(summary.agentAssessmentCount,1);assert.equal('agentAssessments' in summary,false);assert.equal(summary.patentStates[projectId].triage.tier,'high');assert.equal('agentAssessments' in summary.patentStates[projectId],false);assert.equal(summary.screening[0].passages[0].section,'Technical operation');assert.equal('excerpt' in summary.screening[0].passages[0],false);assert.ok(JSON.stringify(summary).length<5000);assert.equal(full.text,text);assert.equal(full.screening[0].passages[0].excerpt,quote);
 });
 
 test('old summaries recover a downgraded medium submitter result on restart',t=>{
@@ -38,7 +38,7 @@ test('old summaries recover a downgraded medium submitter result on restart',t=>
   const old=store.scanItemSummary('old-dispute');old.summaryVersion=3;delete old.patentStates[projectId].triage.submitterTier;
   store.db.prepare('UPDATE scan_item_summaries SET body=? WHERE id=?').run(JSON.stringify(old),'old-dispute');store.close();
   store=new Store(directory);
-  assert.equal(store.scanItemSummary('old-dispute').summaryVersion,4);
+  assert.equal(store.scanItemSummary('old-dispute').summaryVersion,5);
   assert.equal(store.scanItemSummary('old-dispute').patentStates[projectId].triage.submitterTier,'medium');
   store.close();
 });

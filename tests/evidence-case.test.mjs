@@ -32,7 +32,8 @@ test('suspicious findings create versioned evidence packages without overwriting
   assert.equal(evidence.snapshots.length,2);assert.equal(evidence.snapshots[0].sha256,originalHash);assert.equal(evidence.snapshots[1].text,item.text);assert.equal(evidence.assessments.length,2);assert.deepEqual(evidence.sourceRunIds,['run-1','run-2']);
   library=evidenceLibrarySummary(store);assert.equal(library.clueCount,2);
   const secondIndex=JSON.parse(readFileSync(join(patentDirectory,'index.json'),'utf8'));assert.equal(secondIndex.clues.length,2);assert.deepEqual(new Set(secondIndex.clues.map(clue=>clue.sha256)),new Set([originalHash,item.sha256]));
-  const summary=evidenceCaseSummary(evidence);assert.equal(summary.snapshotCount,2);assert.equal(summary.currentTriage.provider,'openai');assert.ok(!('text' in summary));
+  const summary=evidenceCaseSummary(evidence);assert.equal(summary.summaryVersion,1);assert.equal(summary.snapshotCount,2);assert.equal(summary.currentTriage.provider,'openai');assert.ok(!('text' in summary));
+  const [storedSummary]=store.evidenceCaseSummaries();assert.equal(storedSummary.id,evidence.id);assert.equal(storedSummary.snapshotCount,2);assert.ok(!('snapshots' in storedSummary));
 });
 
 test('startup evidence repair only loads suspicious scans without a case',t=>{

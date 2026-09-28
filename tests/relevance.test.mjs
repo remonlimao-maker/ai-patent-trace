@@ -65,7 +65,7 @@ test('monitoring groups use each patent’s own Agent result, not another patent
   const legacy={...item,id:id(),title:'粗筛中相关但复核降级的旧线索',url:'https://www.ericsson.com/disputed',canonicalUrl:'https://www.ericsson.com/disputed',sha256:'disputed-relevance-test',screening:[item.screening[0]],patentStates:{[first.id]:{status:'reviewed',triage:{tier:'low',provider:'dual_agent',decision:'downgrade',reason:'仍需人工确认'},agentAssessments:[{agentRole:'submitter',tier:'medium',assessedAt:stamp},{agentRole:'reviewer',tier:'low',decision:'downgrade',assessedAt:stamp}]}},triage:null};
   app.store.saveScanItem(legacy);
   const legacySummary=app.store.scanItemSummary(legacy.id);
-  assert.equal(legacySummary.summaryVersion,4);
+  assert.equal(legacySummary.summaryVersion,5);
   assert.equal(legacySummary.patentStates[first.id].triage.submitterTier,'medium');
   const disputed=await (await fetch(base+'/api/monitoring',{headers:{'X-App-Token':app.token}})).json();
   assert.equal(disputed.patentGroups.find(group=>group.projectId===first.id).active.medium_disputed,1);

@@ -158,7 +158,7 @@ export function createApp(options={}) {
       ignored:data.ignoredItems.length,history:data.historyItems.length,promoted:data.promotedItems.length,unmatched:data.qualityItems.length-data.matchedItems.length,filtered:data.allItems.length-data.qualityItems.length,activeRelations:relationCounts.active,ignoredRelations:relationCounts.ignored,historyRelations:relationCounts.history,activeTierCounts:tierCounts.active,ignoredTierCounts:tierCounts.ignored,historyTierCounts:tierCounts.history,archived:archived.length,archiveCopies:archived.reduce((sum,item)=>sum+(Number(item.archive?.copies) || 0),0)}};
   };
   const monitoringPatent=projectId=>{const data=monitoringSets(),items=[],ignoredItems=[],historyItems=[];for(const item of data.matchedItems){const candidate=data.candidateRows(item).find(row=>row.projectId===projectId);if(!candidate)continue;const status=data.relationStatus(item,candidate);if(status==='promoted')continue;const state=item.patentStates?.[projectId],relation={...item,screening:[candidate],patentStates:state?{[projectId]:state}:{}};(status==='history'?historyItems:status==='ignored'?ignoredItems:items).push(relation);}return {projectId,revision:`${data.scope.updatedAt || ''}:${data.allItems.reduce((latest,item)=>String(item.updatedAt || item.capturedAt || '')>latest?String(item.updatedAt || item.capturedAt):latest,'')}`,items,ignoredItems,historyItems};};
-  const reviewCaseSummaries=()=>{const scope=store.scope();return store.evidenceCases().map(evidence=>{const summary=evidenceCaseSummary(evidence),scan=store.scanItemSummary(evidence.scanItemId);if(scan){summary.candidates=scan.screening || summary.candidates;summary.patentStates=scan.patentStates || {};}summary.historySuccessProjectIds=(summary.candidates || []).filter(candidate=>historySuccessGroup(scope,candidate.projectId,scan || summary)).map(candidate=>candidate.projectId);return summary;});};
+  const reviewCaseSummaries=()=>{const scope=store.scope(),scanById=new Map(store.scanItemSummaries().map(scan=>[scan.id,scan]));return store.evidenceCaseSummaries().map(summary=>{const scan=scanById.get(summary.scanItemId);if(scan){summary.candidates=scan.screening || summary.candidates;summary.patentStates=scan.patentStates || {};}summary.historySuccessProjectIds=(summary.candidates || []).filter(candidate=>historySuccessGroup(scope,candidate.projectId,scan || summary)).map(candidate=>candidate.projectId);return summary;});};
   const reviewCases=()=>{
     const cases=reviewCaseSummaries(),selectedIds=item=>item.currentTriage?.patentProjectIds?.length?item.currentTriage.patentProjectIds:(item.candidates || []).map(candidate=>candidate.projectId),activeCases=cases.filter(item=>{const ids=selectedIds(item);return !ids.length || ids.some(projectId=>!item.historySuccessProjectIds.includes(projectId));}),statuses=activeCases.map(item=>item.humanReview.status);
     const stages=activeCases.map(item=>reviewWorkflowStage(item.humanReview));
@@ -242,11 +242,11 @@ export function createApp(options={}) {
         const expected=Buffer.from(token);
         if(given.length!==expected.length || !timingSafeEqual(given,expected))throw new AppError('会话已更新，请刷新页面',403);
       }
-      if(req.method==='GET' && path==='/api/public/evidence')return json(res,publicEvidenceFeed(store.evidenceCases()));
+      if(req.method==='GET' && path==='/api/public/evidence')return json(res,publicEvidenceFeed(store.evidenceCaseSummaries()));
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.26',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.27',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
