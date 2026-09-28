@@ -1,0 +1,14 @@
+[Unit]
+Description=AI Patent Trace safe daily full backup
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/opt/ai-patent-trace/data/patent-trace.sqlite
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/opt/ai-patent-trace
+ExecStart=/opt/ai-patent-trace/scripts/backup-server.sh daily full
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=45min

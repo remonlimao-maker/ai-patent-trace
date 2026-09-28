@@ -1,0 +1,13 @@
+[Unit]
+Description=Retry AI Patent Trace full backup during quiet hours
+
+[Timer]
+OnCalendar=*-*-* 02:15:00
+OnCalendar=*-*-* 03:15:00
+OnCalendar=*-*-* 04:15:00
+OnCalendar=*-*-* 05:15:00
+RandomizedDelaySec=5min
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

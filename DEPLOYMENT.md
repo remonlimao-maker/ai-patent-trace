@@ -130,7 +130,27 @@ docker compose up -d app
 ./scripts/push-to-server.sh ubuntu@SERVER_IP /path/to/server-key.pem --public
 ```
 
-服务器会在部署前备份现有数据。备份默认保存在 `/opt/ai-patent-trace/backups`，保留 14 天；`settings.json` 因含密钥不会进入普通备份。
+服务器会在每次部署前创建一份“核心备份”，包含数据库、上传文件、证据资料库和任务状态，但不重复压缩可以重新生成、当前已超过数 GB 的 `scan-archive`。核心备份默认保存在 `/opt/ai-patent-trace/backups`，保留最近 3 份；`settings.json` 因含密钥不会进入普通备份。
+
+首次通过 `push-to-server.sh` 更新后，会安装每日完整备份定时器。系统在服务器当地时间 02:15、03:15、04:15、05:15 依次检查：最近 6 小时已有完整备份就不重复执行；如果扫描、拆解或分析任务仍在运行，则安全跳过并在下一时段重试。完整备份包含扫描归档，保留最近 7 份。
+
+手动创建备份或查看计划：
+
+```bash
+cd /opt/ai-patent-trace
+# 快速核心备份
+./scripts/backup-server.sh manual core
+# 完整备份，包含扫描归档
+./scripts/backup-server.sh manual full
+# 查看下一次计划时间
+systemctl list-timers ai-patent-trace-backup.timer
+```
+
+普通部署默认复用已有基础镜像。如需主动获取 Node 基础镜像的安全更新，可在服务器运行：
+
+```bash
+PATENT_TRACE_REFRESH_BASE_IMAGE=1 ./scripts/deploy-server.sh --public
+```
 
 ## 8. 验收
 

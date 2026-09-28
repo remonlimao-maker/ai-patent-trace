@@ -45,3 +45,4 @@ if ! "${SSH[@]}" "$REMOTE" 'docker compose version >/dev/null 2>&1'; then
 fi
 
 "${SSH[@]}" "$REMOTE" "chmod +x '$REMOTE_ROOT'/scripts/*.sh && cd '$REMOTE_ROOT' && ./scripts/deploy-server.sh $MODE"
+"${SSH[@]}" "$REMOTE" "cd '$REMOTE_ROOT' && ./scripts/install-backup-timer.sh"

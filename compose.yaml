@@ -18,10 +18,11 @@ services:
         - node
         - -e
         - "fetch('http://127.0.0.1:4317/login').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
-      interval: 30s
-      timeout: 5s
-      start_period: 20s
-      retries: 3
+      interval: 5s
+      timeout: 3s
+      start_period: 5s
+      start_interval: 2s
+      retries: 20
 
   caddy:
     image: caddy:2-alpine
