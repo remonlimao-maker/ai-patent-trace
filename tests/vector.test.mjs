@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
 import { createDemo } from '../lib/demo.mjs';
 import { newEvidenceDocument, patentTechnicalFeatures } from '../lib/domain.mjs';
-import { VECTOR_DIMENSIONS, agentEvidenceContext, hybridScreenEvidence, indexPatent, localEmbedding, rebuildPatentVectors, vectorScreenEvidence } from '../lib/vector.mjs';
+import { VECTOR_DIMENSIONS, agentEvidenceContext, ensurePatentIndex, hybridScreenEvidence, indexPatent, localEmbedding, rebuildPatentVectors, vectorScreenEvidence } from '../lib/vector.mjs';
 
 test('local patent embeddings are deterministic, normalized and searchable',t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-vector-test-')), store=new Store(directory);
@@ -17,6 +17,17 @@ test('local patent embeddings are deterministic, normalized and searchable',t=>{
   const project=createDemo();project.id='6d13415f-6387-4b54-b596-e502143ac950';project.isDemo=false;project.claimsApproved=true;store.saveProject(project);
   assert.equal(indexPatent(store,project),5);assert.deepEqual(store.vectorStatus().points,5);
   const nearest=store.searchPatentVectors(localEmbedding('RRC CSI-RS 资源配置'),3);assert.equal(nearest.length,3);assert.ok(nearest[0].distance<=nearest[1].distance);
+});
+
+test('unchanged patent vectors are reused during startup and rebuilt after a patent update',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-vector-startup-')),store=new Store(directory);
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const project=createDemo();project.isDemo=false;project.claimsApproved=true;store.saveProject(project);
+  const points=indexPatent(store,project),firstStatus=store.patentVectorIndexStatus(project.id);assert.equal(firstStatus.points,points);
+  const replace=store.replacePatentVectors.bind(store);let replacements=0;store.replacePatentVectors=(...args)=>{replacements++;return replace(...args);};
+  assert.equal(ensurePatentIndex(store,store.project(project.id)),points);assert.equal(replacements,0);
+  const changed=store.project(project.id);changed.title+=' 更新';changed.updatedAt=new Date(Date.parse(firstStatus.indexedAt)+1000).toISOString();store.saveProject(changed);
+  assert.equal(ensurePatentIndex(store,store.project(project.id)),points);assert.equal(replacements,1);
 });
 
 test('vector screening is merged with traceable keyword recall and can be rebuilt',t=>{

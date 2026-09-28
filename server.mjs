@@ -18,7 +18,7 @@ import { settingsManager, loadEnv, MODEL_PROVIDERS } from './lib/settings.mjs';
 import { importDocument, extractPDFText, fileBytes, parsePatentWorkbook } from './lib/importer.mjs';
 import { markdownReport, csvReport } from './lib/report.mjs';
 import { ModelClient, SearchClient, obj, str, postJSON, verifyModelConnection } from './lib/providers.mjs';
-import { hybridScreenEvidence, indexPatent, rebuildPatentVectors } from './lib/vector.mjs';
+import { ensurePatentIndex, hybridScreenEvidence, indexPatent, rebuildPatentVectors } from './lib/vector.mjs';
 import { extractClaims, inspectClaimUpdateRow, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from './lib/patent-import.mjs';
 import { Scanner } from './lib/scanner.mjs';
 import { scanArchiveRoot } from './lib/scan-archive.mjs';
@@ -77,7 +77,7 @@ export function createApp(options={}) {
     replacement.mappingHistory=[...(old.mappingHistory || []),{archivedAt:now(),reason:'切换为无线通信演示',claims:old.claims,mappings:old.mappings,products:old.products}];
     store.saveProject(replacement);
   }
-  for(const project of store.projects())indexPatent(store,project);
+  for(const project of store.projects())ensurePatentIndex(store,project);
   let scanner;const agent=new Agent(store,settings.get,{...(options.agentOptions || {}),canStart:()=>!scanner?.busy()});
   scanner=new Scanner(store,settings.get,{...(options.scannerOptions || {}),canStart:()=>!agent.busy()});
   // Reviews are synchronized when scan results are saved. Startup only repairs
@@ -246,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.22',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.23',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
