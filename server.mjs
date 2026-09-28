@@ -246,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.31',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.32',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
@@ -346,6 +346,9 @@ export function createApp(options={}) {
         let scanItem=null,existingScanDocument=null;if(input.scanItemId){
           scanItem=store.scanItem(input.scanItemId);existingScanDocument=store.evidenceDocuments().find(document=>document.scanItemId===scanItem.id) || null;
           if(existingScanDocument && existingScanDocument.intakeStatus!=='returned')throw new AppError('这条扫描资料已进入待核实线索',409);
+          input.projectId=required(input.projectId,'归属专利',100);const selectedCandidate=(scanItem.screening || []).find(candidate=>candidate.projectId===input.projectId && candidate.status==='candidate');
+          if(!selectedCandidate)throw new AppError('所选专利不是这条资料的有效候选，请刷新后重试',409);
+          input.firstConfirmedBy=required(input.firstConfirmedBy,'首次确认人',120);
           const triage=scanItem.triage || {},typeMap={manual:'manual',teardown:'teardown',whitepaper:'whitepaper',certification:'certification'};
           input.text=scanItem.text;input.url=scanItem.url;input.title=input.title || scanItem.title;input.fileId=null;
           input.targetCompanyId ||= scanItem.targetCompanyId || '';
@@ -357,8 +360,8 @@ export function createApp(options={}) {
         if(input.targetCompanyId && !selected)throw new AppError('所选目标厂商不存在，请刷新后重试');
         if(selected){input.company=selected.name;input.market ||= selected.markets?.[0] || '待核实';}
         input.market ||= '待核实';
-        const document=classifyDocument(newEvidenceDocument(input),scope);if(scanItem){document.scanItemId=scanItem.id;document.textSource='scan_item';}
-        if(existingScanDocument){document.id=existingScanDocument.id;document.createdAt=existingScanDocument.createdAt;document.intakeHistory=[...(existingScanDocument.intakeHistory || []),{from:'returned',to:'pending',changedAt:now(),source:'human'}];}
+        const document=classifyDocument(newEvidenceDocument(input),scope);if(scanItem){document.scanItemId=scanItem.id;document.textSource='scan_item';document.intakeProjectIds=[input.projectId];document.firstConfirmedBy=input.firstConfirmedBy;document.firstConfirmedAt=now();document.intakeHistory=[{from:'monitoring',to:'pending',changedAt:document.firstConfirmedAt,source:'human',changedBy:input.firstConfirmedBy}];}
+        if(existingScanDocument){document.id=existingScanDocument.id;document.createdAt=existingScanDocument.createdAt;document.intakeProjectIds=[...new Set([...(existingScanDocument.intakeProjectIds || []),...(document.intakeProjectIds || [])])];document.firstConfirmedBy=existingScanDocument.firstConfirmedBy || document.firstConfirmedBy;document.firstConfirmedAt=existingScanDocument.firstConfirmedAt || document.firstConfirmedAt;document.intakeHistory=[...(existingScanDocument.intakeHistory || []),{from:'returned',to:'pending',changedAt:now(),source:'human',changedBy:input.firstConfirmedBy}];}
         document.screening=hybridScreenEvidence(store,document,store.projects());const saved=saveEvidenceDocument(document);
         if(scanItem){scanItem.status='promoted';store.saveScanItem(scanItem);}return json(res,hydrateEvidenceDocument(saved),existingScanDocument?200:201);
       }
