@@ -239,7 +239,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.16',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.17',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/review-export.xlsx')return downloadReviewWorkbook(res,'monitoring');

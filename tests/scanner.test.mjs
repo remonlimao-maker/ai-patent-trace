@@ -71,7 +71,22 @@ test('one-company analysis only rescreens that company and directly extracts the
   assert.equal(exact.status,'completed');assert.equal(exact.companyScope.onlySupplied,true);assert.equal(exact.counts.corpusRescreened,1);
   let missing=scanner.start('single_patent',project.id,{companyScope:{mode:'existing',companyId:acme.id,sourceUrls:['https://docs.acme.example/missing'],onlySupplied:true}});
   missing=await waitFor(()=>{const current=store.scanRun(missing.id);return ['completed','failed'].includes(current.status)?current:null;});
-  assert.equal(missing.status,'completed');assert.equal(missing.patentResults[0].status,'partial');assert.match(missing.patentResults[0].message,/指定网址/);
+  assert.equal(missing.status,'completed');assert.equal(missing.patentResults[0].status,'partial');assert.match(missing.patentResults[0].message,/具体资料网址/);
+});
+
+test('a supplied homepage becomes a domain-scoped technical search instead of failed evidence',async t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-homepage-seed-')),store=new Store(directory);t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const project=structuredClone(createDemo());project.isDemo=false;project.claimsApproved=true;store.saveProject(project);indexPatent(store,project);
+  const searched=[],seed='https://docs.acme.example',technicalURL='https://docs.acme.example/whitepaper/5g-fpga-axi.pdf';
+  const modelFactory=(_settings,_signal,onCall)=>({json:async(_task,data,_schema,name)=>{onCall('model');if(name==='scanner_query_plan')return {queries:[]};if(name==='scanner_document_screening')return {items:data.documents.map(row=>({itemId:row.itemId,tier:'unrelated',reason:'未形成完整技术关系链。',productName:'',model:'',version:'',patentProjectIds:[],quotes:[],gaps:[]}))};throw new Error(`unexpected ${name}`);}});
+  const searchFactory=(_key,_signal,onCall)=>({search:async query=>{onCall('search');searched.push(query);return query.includes('site:docs.acme.example')?[{title:'Acme 5G FPGA AXI Technical Whitepaper',url:technicalURL,text:'Acme 5G NR baseband FPGA AXI hard core interconnect technical whitepaper and product specification.',kind:'web_extract',score:.9}]:[];},extract:async()=>{throw new Error('a homepage seed must not be directly extracted');}});
+  const getSettings=provider=>provider?{apiKey:`${provider}-key`,model:`${provider}-model`,provider,apiStyle:'chat'}:{tavilyKey:'search-key',agentRouting:{submitterProvider:'deepseek',reviewerProvider:'zhipu_glm'}};
+  const scanner=new Scanner(store,getSettings,{autoStart:false,searchFactory,modelFactory});t.after(()=>scanner.close());scanner.saveConfig({maxQueries:2,maxResults:2});
+  let run=scanner.start('single_patent',project.id,{companyScope:{mode:'new',newCompany:{name:'Vendor Collection',website:'https://portfolio.example'},sourceUrls:[seed],openWeb:true}});
+  run=await waitFor(()=>{const current=store.scanRun(run.id);return ['completed','failed'].includes(current.status)?current:null;});
+  assert.equal(run.status,'completed');assert.equal(run.counts.domainSeeds,1);assert.equal(run.counts.directUrls,0);assert.equal(run.counts.directFailures,0);assert.ok(run.events.some(event=>/官网首页转换为站内技术资料检索入口/.test(event.message)));assert.ok(searched.some(query=>query.includes('site:docs.acme.example')));assert.equal(store.scanItemByURL(seed),null);assert.equal(store.scanItemByURL(technicalURL).evidenceQuality.accepted,true);
+  const company=store.scope().targetCompanies.find(item=>item.name==='Vendor Collection');
+  assert.throws(()=>scanner.start('single_patent',project.id,{companyScope:{mode:'existing',companyId:company.id,sourceUrls:[seed],onlySupplied:true}}),/官网首页只能作为站内检索入口/);
 });
 
 test('new-company document can be analyzed without a search key, including a directed model check',async t=>{
