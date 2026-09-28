@@ -156,6 +156,12 @@ test('query plan covers active targets, aliases, watched domains and broad topic
   assert.ok(queries.some(row=>row.query.startsWith('site:expert.example')));assert.ok(queries.some(row=>row.lane==='broad' && !row.query.startsWith('site:expert.example')));
 });
 
+test('all-company query plan gives every active vendor at least one targeted search',()=>{
+  const companies=Array.from({length:15},(_,index)=>targetCompany({name:`Radio Vendor ${index+1}`,website:`https://vendor-${index+1}.example`,priority:index<6?'high':'normal'}));
+  const queries=buildScanQueries({...defaultMonitoringConfig(),maxQueries:8,broad:true,targeted:true},{targetCompanies:companies},[]),targeted=queries.filter(row=>row.lane==='targeted'),broad=queries.filter(row=>row.lane==='broad');
+  assert.equal(targeted.length,15);assert.equal(new Set(targeted.map(row=>row.targetCompanyId)).size,15);assert.ok(broad.length>=1 && broad.length<=2);assert.equal(queries.length,targeted.length+broad.length);
+});
+
 test('single-patent query translates claim concepts into official engineering-blog search vocabulary',()=>{
   const company=targetCompany({name:'Acme Devices',aliases:'Acme',website:'https://www.acme.example/network',priority:'high'}),project={...createDemo(),isDemo:false,technicalFocus:'5G NR',title:'发射信号的装置与网络设备'};
   project.claims=[{...project.claims[0],features:[{id:'feature-antenna-network',label:'幅相重分配与天线端口',text:'桥接网络处理第一信号和第二信号，调整幅度和相位并生成第三信号后输出至多个天线端口。'}]}];
