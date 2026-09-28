@@ -15,6 +15,13 @@ test('intake hierarchy prefers the patent explicitly selected during promotion',
   assert.equal(groups[0].companies[0].items[0].candidate.score,75);
 });
 
+test('legacy promoted evidence uses the confirmed AI patent instead of every local candidate',()=>{
+  const documents=[{id:'legacy-scan',company:'Nokia',scanReview:{triage:{patentProjectIds:['p2']}},screening:[{projectId:'p1',status:'candidate',score:84},{projectId:'p2',status:'candidate',score:76}]}];
+  const groups=buildIntakeHierarchy(documents,patents).flatMap(theme=>theme.patents);
+  assert.deepEqual(groups.map(group=>group.projectId),['p2']);
+  assert.equal(groups[0].companies[0].items[0].candidate.score,76);
+});
+
 test('legacy and manual intake documents keep a truthful fallback hierarchy',()=>{
   const documents=[
     {id:'legacy',company:'Nokia',screening:[{projectId:'p1',status:'candidate'},{projectId:'p2',status:'candidate'}]},
@@ -24,4 +31,3 @@ test('legacy and manual intake documents keep a truthful fallback hierarchy',()=
   assert.deepEqual(new Set(groups.map(group=>group.projectId)),new Set(['p1','p2','unassigned']));
   assert.equal(groups.filter(group=>group.projectId!=='unassigned').reduce((sum,group)=>sum+group.relations,0),2);
 });
-

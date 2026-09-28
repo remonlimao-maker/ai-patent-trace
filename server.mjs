@@ -115,11 +115,22 @@ export function createApp(options={}) {
       document.scanItemId=scan.id;document.textSource='scan_item';document.intakeStatus ||= document.attachments?.length?'accepted':'pending';document.intakeHistory ||= [];document.legacyScanLinkedAt=now();saveEvidenceDocument(document);
     }
   };
+  const migrateLegacyIntakeProjectIds=()=>{
+    for(const document of store.evidenceDocuments()){
+      if((document.intakeProjectIds || []).length || !document.scanItemId)continue;
+      let scan;try{scan=store.scanItem(document.scanItemId);}catch{continue;}
+      const reviewedIds=[...new Set((scan.triage?.patentProjectIds || []).map(value=>String(value || '').trim()).filter(Boolean))];
+      // A single AI-confirmed patent is unambiguous. When an old record has
+      // multiple confirmed patents, keep it untouched for manual resolution.
+      if(reviewedIds.length!==1)continue;
+      document.intakeProjectIds=reviewedIds;document.intakeProjectSource='legacy_scan_ai_match';document.intakeProjectBackfilledAt=now();saveEvidenceDocument(document);
+    }
+  };
   const relinkDocuments=()=>{const scope=store.scope();for(const document of store.evidenceDocuments()){
     const before=`${document.targetCompanyId || ''}:${Boolean(document.inScope)}`;classifyDocument(document,scope);
     if(before!==`${document.targetCompanyId || ''}:${Boolean(document.inScope)}`)saveEvidenceDocument(document);
   }};
-  migrateLegacyScanReferences();relinkDocuments();
+  migrateLegacyScanReferences();migrateLegacyIntakeProjectIds();relinkDocuments();
   ensureEvidenceLibrary(store);
   const scanReviewFor=(scanItemId,detailed=false)=>{if(!scanItemId)return null;try{const scan=store.scanItem(scanItemId),triage=scan.triage || null,base={scanItemId:scan.id,sourceType:scan.sourceType,lane:scan.lane,query:scan.query || '',capturedAt:scan.capturedAt,publishedDate:scan.publishedDate || null,kind:scan.kind,suspicious:Boolean(scan.suspicious),evidenceQuality:scan.evidenceQuality || null,triage};return detailed?{...base,agentAssessments:scan.agentAssessments || [],screening:scan.screening || [],patentStates:scan.patentStates || {}}:base;}catch{return null;}};
   const evidenceList=()=>store.evidenceDocuments().map(stored=>{const document=hydrateEvidenceDocument(stored);classifyDocument(document);const {text,...summary}=document;return {...summary,scanReview:scanReviewFor(document.scanItemId),intakeStatus:document.intakeStatus || (document.attachments?.length?'accepted':'pending'),textPreview:text.slice(0,500)};});
@@ -246,7 +257,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.33',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.34',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){

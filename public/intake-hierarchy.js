@@ -5,6 +5,11 @@ const unique = values => [...new Set(values.filter(Boolean))];
 function relationProjectIds(document={}) {
   const recorded=unique(Array.isArray(document.intakeProjectIds)?document.intakeProjectIds:[]);
   if(recorded.length)return recorded;
+  // Older promoted records did not persist the patent chosen by the reviewer.
+  // Prefer the patents actually accepted by the AI review over the much wider
+  // local-recall list, which can contain most of the portfolio after a rescreen.
+  const reviewed=unique(Array.isArray(document.scanReview?.triage?.patentProjectIds)?document.scanReview.triage.patentProjectIds:[]);
+  if(reviewed.length)return reviewed;
   return unique((document.screening || []).filter(candidate=>['candidate','attached'].includes(candidate.status)).map(candidate=>candidate.projectId));
 }
 
@@ -27,4 +32,3 @@ export function buildIntakeHierarchy(documents=[],patents=[]) {
     return (left<0?PATENT_THEMES.length:left)-(right<0?PATENT_THEMES.length:right) || a.name.localeCompare(b.name,'zh-CN');
   });
 }
-
