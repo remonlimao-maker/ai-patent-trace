@@ -23,3 +23,13 @@ test('review assignment snapshot keeps whole-patent ownership and tracks complet
   report=buildReviewAssignmentReport({plan,projects,scanItems,evidenceCases});
   assert.equal(report.summary.pending,0);assert.equal(report.summary.completed,2);assert.equal(report.rows.find(row=>row.reviewOwner==='甲').completedHigh,1);assert.equal(report.rows.find(row=>row.reviewOwner==='乙').completedMedium,1);
 });
+
+test('case-only assignment relations refresh after human review closes',()=>{
+  const project={id:'p1',patentNumber:'CN1',title:'节能方法',reviewOwner:'甲',isDemo:false};
+  const plan={version:1,createdAt:'2026-09-28T00:00:00.000Z',pairs:[{sourceId:'case:e1',projectId:'p1',tier:'high'}]};
+  const evidenceCases=[{id:'e1',scanItemId:'',humanReview:{status:'in_review'}}];
+  let report=buildReviewAssignmentReport({plan,projects:[project],scanItems:[],evidenceCases});
+  assert.equal(report.summary.pending,1);assert.equal(report.summary.completed,0);
+  evidenceCases[0].humanReview.status='closed';report=buildReviewAssignmentReport({plan,projects:[project],scanItems:[],evidenceCases});
+  assert.equal(report.summary.pending,0);assert.equal(report.summary.completed,1);assert.equal(report.summary.completionRate,100);
+});

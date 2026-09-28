@@ -12,6 +12,7 @@ import { createDemo } from './lib/demo.mjs';
 import { RELEVANCE_TIERS, relevanceTier } from './public/relevance.js';
 import { companyKeyFor, historySuccessGroup } from './public/history-success.js';
 import { PATENT_THEMES, patentTheme } from './public/theme.js';
+import { reviewWorkflowStage } from './public/review-workflow.js';
 import { AppError, id, now, normalize, required, safeURL, source, newProject, newEvidenceDocument, claimSetCandidates, splitPatentClaims, inferClaimDependency, validateClaims, productSummary, STATUSES, EVIDENCE_TYPES, archiveMappings, targetCompany, matchTargetCompany, companyKey, resetClaimsApproval, reconcileClaimText } from './lib/domain.mjs';
 import { settingsManager, loadEnv, MODEL_PROVIDERS } from './lib/settings.mjs';
 import { importDocument, extractPDFText, fileBytes, parsePatentWorkbook } from './lib/importer.mjs';
@@ -156,8 +157,9 @@ export function createApp(options={}) {
   const reviewCaseSummaries=()=>{const scope=store.scope();return store.evidenceCases().map(evidence=>{const summary=evidenceCaseSummary(evidence),scan=store.scanItemSummary(evidence.scanItemId);if(scan){summary.candidates=scan.screening || summary.candidates;summary.patentStates=scan.patentStates || {};}summary.historySuccessProjectIds=(summary.candidates || []).filter(candidate=>historySuccessGroup(scope,candidate.projectId,scan || summary)).map(candidate=>candidate.projectId);return summary;});};
   const reviewCases=()=>{
     const cases=reviewCaseSummaries(),selectedIds=item=>item.currentTriage?.patentProjectIds?.length?item.currentTriage.patentProjectIds:(item.candidates || []).map(candidate=>candidate.projectId),activeCases=cases.filter(item=>{const ids=selectedIds(item);return !ids.length || ids.some(projectId=>!item.historySuccessProjectIds.includes(projectId));}),statuses=activeCases.map(item=>item.humanReview.status);
+    const stages=activeCases.map(item=>reviewWorkflowStage(item.humanReview));
     return {cases,library:evidenceLibrarySummary(store),stats:{total:activeCases.length,history:cases.filter(item=>selectedIds(item).some(projectId=>item.historySuccessProjectIds.includes(projectId))).length,pending:statuses.filter(value=>value==='pending').length,inReview:statuses.filter(value=>['in_review','needs_evidence','escalated'].includes(value)).length,
-      closed:statuses.filter(value=>value==='closed').length,expertOpinions:activeCases.filter(item=>item.humanReview.conclusion==='infringement_opinion').length}};
+      closed:statuses.filter(value=>value==='closed').length,todo:stages.filter(value=>value==='todo').length,nextStep:stages.filter(value=>value==='next').length,stopped:stages.filter(value=>value==='stopped').length,expertOpinions:activeCases.filter(item=>item.humanReview.conclusion==='infringement_opinion').length}};
   };
   const reviewAssignment=()=>{
     const projects=store.projects(),scanItems=store.scanItemSummaries(),evidenceCases=reviewCaseSummaries(),scope=store.scope(),plan=scope.reviewAssignmentPlan || createReviewAssignmentPlan({projects,scanItems,evidenceCases,scope});
@@ -170,7 +172,8 @@ export function createApp(options={}) {
     const targets=projects.flatMap(p=>p.products.map(product=>{const summary=productSummary(p,product), company=scope.targetCompanies.find(item=>item.id===product.targetCompanyId) || matchTargetCompany(product.company,scope.targetCompanies);return {projectId:p.id,patentTitle:p.title,patentNumber:p.patentNumber,isDemo:p.isDemo,
       productId:product.id,company:product.company,name:product.name,model:product.model,version:product.version,market:product.market,identityStatus:product.identityStatus,
       sourceCount:product.sources.length,targetCompanyId:company?.id || null,inScope:Boolean(company && company.status==='active'),scopePriority:company?.priority || null,...summary};})).sort((a,b)=>Number(b.priority==='priority')-Number(a.priority==='priority') || b.coverage-a.coverage);
-    return {patents,documents:evidenceList(),targets,scope,vector:store.vectorStatus()};
+    const preferences={historySuccessMarkingEnabled:scope.uiPreferences?.historySuccessMarkingEnabled===true};
+    return {patents,documents:evidenceList(),targets,scope,preferences,vector:store.vectorStatus()};
   };
   const json=(res,data,status=200)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(data));};
   const downloadReviewWorkbook=async(res,kind)=>{
@@ -239,14 +242,20 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.17',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.18',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
+      if(req.method==='PATCH' && path==='/api/system-preferences'){
+        const input=await body(req);if(typeof input.historySuccessMarkingEnabled!=='boolean')throw new AppError('请选择是否开放“历史已挖杀成功”人工标记按钮');
+        const scope=store.scope();scope.uiPreferences={...(scope.uiPreferences || {}),historySuccessMarkingEnabled:input.historySuccessMarkingEnabled,updatedAt:now(),updatedBy:session?.username || accessUsername};store.saveScope(scope);
+        return json(res,{historySuccessMarkingEnabled:scope.uiPreferences.historySuccessMarkingEnabled});
+      }
       if(req.method==='GET' && path==='/api/monitoring')return json(res,monitoring());
       if(req.method==='GET' && path==='/api/monitoring/review-export.xlsx')return downloadReviewWorkbook(res,'monitoring');
       if(req.method==='POST' && path==='/api/monitoring/history-success'){
         const input=await body(req),projectId=String(input.projectId || ''),key=String(input.companyKey || '').trim(),enabled=input.enabled;
         const project=store.project(projectId);if(!project || project.isDemo || !key || key.length>250 || typeof enabled!=='boolean')throw new AppError('请选择有效的专利、厂商和归档选项');
-        const scope=store.scope(),matches=store.scanItemSummaries().filter(item=>item.evidenceQuality?.accepted!==false && (item.screening || []).some(row=>row.status==='candidate' && row.projectId===projectId) && companyKeyFor(item,scope.targetCompanies)===key),existing=scope.historySuccessGroups?.[projectId]?.[key];
+        const scope=store.scope();if(scope.uiPreferences?.historySuccessMarkingEnabled!==true)throw new AppError('“历史已挖杀成功”人工标记按钮当前已关闭；如需操作，请先到系统设置中临时开启',409);
+        const matches=store.scanItemSummaries().filter(item=>item.evidenceQuality?.accepted!==false && (item.screening || []).some(row=>row.status==='candidate' && row.projectId===projectId) && companyKeyFor(item,scope.targetCompanies)===key),existing=scope.historySuccessGroups?.[projectId]?.[key];
         if(enabled && !matches.length)throw new AppError('该专利与厂商暂无可归档线索，请刷新页面');
         if(!enabled && !existing)throw new AppError('该专利与厂商未标记历史已挖杀成功，请刷新页面');
         const first=matches[0],company=scope.targetCompanies.find(value=>value.id===key),companyName=company?.name || String(first?.company || existing?.companyName || '').trim();
@@ -677,7 +686,7 @@ export function createApp(options={}) {
           return json(res,enrich(store.saveProject(p)));
         }
       }
-      if(req.method==='GET' && ['/', '/app.js','/relevance.js','/theme.js','/history-success.js','/hierarchy-search.js','/styles.css','/font.css','/favicon.svg','/login','/login/','/login.js','/login.css','/public','/public/','/public-readonly.js','/public-readonly.css'].includes(path)) {
+      if(req.method==='GET' && ['/', '/app.js','/relevance.js','/theme.js','/history-success.js','/hierarchy-search.js','/review-workflow.js','/styles.css','/font.css','/favicon.svg','/login','/login/','/login.js','/login.css','/public','/public/','/public-readonly.js','/public-readonly.css'].includes(path)) {
         const filename=path==='/'?'index.html':['/login','/login/'].includes(path)?'login.html':['/public','/public/'].includes(path)?'public-readonly.html':path.slice(1);
         const types={html:'text/html',js:'text/javascript',css:'text/css',svg:'image/svg+xml'};
         res.writeHead(200,{'Content-Type':`${types[filename.split('.').pop()]}; charset=utf-8`});return res.end(await readFile(join(ROOT,'public',filename)));
