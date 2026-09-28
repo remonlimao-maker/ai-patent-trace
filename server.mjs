@@ -80,7 +80,10 @@ export function createApp(options={}) {
   for(const project of store.projects())indexPatent(store,project);
   let scanner;const agent=new Agent(store,settings.get,{...(options.agentOptions || {}),canStart:()=>!scanner?.busy()});
   scanner=new Scanner(store,settings.get,{...(options.scannerOptions || {}),canStart:()=>!agent.busy()});
-  for(const item of store.scanItems())if(item.suspicious)syncEvidenceCase(store,item);
+  // Reviews are synchronized when scan results are saved. Startup only repairs
+  // legacy suspicious records with no evidence case instead of loading the
+  // entire full-text corpus on every restart.
+  for(const item of store.scanItemsMissingEvidenceCases())syncEvidenceCase(store,item);
   const token=randomBytes(32).toString('hex');
   const claimProgress=p=>{let total,error='',claimSets=[];try{const candidates=claimSetCandidates(p.claimText);if(candidates.length>1){claimSets=candidates.map(({id,label,language,count,preview,kind,note})=>({id,label,language,count,preview,kind,note}));return {completed:p.claims.length,total:0,complete:false,error:'',needsSelection:true,claimSets};}total=splitPatentClaims(p.claimText).length;}catch(cause){total=p.claims.length;error=cause instanceof AppError?cause.message:'没有识别出可拆解的权利要求，请检查导入内容';}return {completed:p.claims.length,total,complete:Boolean(total && p.claims.length===total),error,needsSelection:false,claimSets};};
   const preparedClaimInput=value=>{
@@ -243,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.21',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.22',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){

@@ -35,6 +35,16 @@ test('suspicious findings create versioned evidence packages without overwriting
   const summary=evidenceCaseSummary(evidence);assert.equal(summary.snapshotCount,2);assert.equal(summary.currentTriage.provider,'openai');assert.ok(!('text' in summary));
 });
 
+test('startup evidence repair only loads suspicious scans without a case',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-evidence-repair-')),store=new Store(directory);
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const pending=suspiciousItem();pending.id='pending-case';pending.canonicalUrl='https://example.com/pending';pending.url=pending.canonicalUrl;pending.sha256='pending-hash';
+  const existing=suspiciousItem();existing.id='existing-case';existing.canonicalUrl='https://example.com/existing';existing.url=existing.canonicalUrl;existing.sha256='existing-hash';
+  const unrelated=suspiciousItem();unrelated.id='not-suspicious';unrelated.canonicalUrl='https://example.com/unrelated';unrelated.url=unrelated.canonicalUrl;unrelated.sha256='unrelated-hash';unrelated.suspicious=false;
+  store.saveScanItem(pending);store.saveScanItem(existing);store.saveScanItem(unrelated);syncEvidenceCase(store,existing);
+  assert.deepEqual(store.scanItemsMissingEvidenceCases().map(item=>item.id),['pending-case']);
+});
+
 test('human conclusions require named reviewers and preserve review history',t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-human-review-')),store=new Store(directory);
   t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
