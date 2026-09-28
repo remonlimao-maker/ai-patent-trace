@@ -1,8 +1,14 @@
 const normalized = value => String(value ?? '').toLocaleLowerCase().trim();
+const number = value => Math.max(0, Number(value) || 0);
 
-export function buildHierarchySearchIndex(themes = []) {
+function assignmentCounts(projectId, pendingByProject) {
+  const counts = pendingByProject instanceof Map ? pendingByProject.get(projectId) : pendingByProject?.[projectId];
+  return { pendingHigh: number(counts?.pendingHigh), pendingMedium: number(counts?.pendingMedium), reviewOwner: String(counts?.reviewOwner || '') };
+}
+
+export function buildHierarchySearchIndex(themes = [], pendingByProject = {}) {
   return themes.flatMap(theme => theme.patents.map(group => {
-    const patent = group.patent || {};
+    const patent = group.patent || {}, counts = assignmentCounts(group.projectId, pendingByProject);
     const related = (group.items || []).flatMap(item => [item.title, item.company, item.evidence?.title, item.evidence?.company]);
     const companies = (group.companies || []).map(company => company.name);
     return {
@@ -10,6 +16,7 @@ export function buildHierarchySearchIndex(themes = []) {
       projectId: group.projectId,
       patentNumber: patent.patentNumber || '',
       title: patent.title || '',
+      ...counts,
       searchText: normalized([theme.name, patent.patentNumber, patent.title, patent.reviewOwner, ...companies, ...related].join(' '))
     };
   }));

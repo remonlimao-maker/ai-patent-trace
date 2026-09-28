@@ -4,8 +4,8 @@ import { buildHierarchySearchIndex, findHierarchySearchResults } from '../public
 
 const themes = [
   { name: '网络节能', patents: [
-    { projectId: 'patent-1', patent: { patentNumber: 'CN115866724B', title: '一种数据发送方法', reviewOwner: '张三' }, companies: [{ name: '爱立信' }], items: [{ title: 'Network energy consumption modeling and performance', company: 'Ericsson' }] },
-    { projectId: 'patent-2', patent: { patentNumber: 'CN123456789A', title: '节能控制装置' }, items: [] }
+    { projectId: 'patent-1', patent: { patentNumber: 'CN115866724B', title: '一种数据发送方法', reviewOwner: '张三' }, companies: [{ name: '爱立信' }], items: [{ title: 'Network energy consumption modeling and performance', company: 'Ericsson' }], summary: { high: 2, medium: 1, medium_screening: 3, medium_disputed: 1 } },
+    { projectId: 'patent-2', patent: { patentNumber: 'CN123456789A', title: '节能控制装置' }, items: [], summary: { high: 0, medium: 2, medium_screening: 0, medium_disputed: 0 } }
   ] },
   { name: '天线技术', patents: [
     { projectId: 'patent-3', patent: { patentNumber: 'CN987654321B', title: '波束赋形方法' }, items: [{ evidence: { title: 'Antenna performance', company: 'Nokia' } }] }
@@ -13,8 +13,13 @@ const themes = [
 ];
 
 test('hierarchy search indexes theme, patent, owner, company, and loaded evidence without opening anything', () => {
-  const rows = buildHierarchySearchIndex(themes);
+  const rows = buildHierarchySearchIndex(themes, {
+    'patent-1': { pendingHigh: 4, pendingMedium: 7, reviewOwner: '张三' },
+    'patent-2': { pendingHigh: 1, pendingMedium: 2, reviewOwner: '李四' }
+  });
   assert.equal(rows.length, 3);
+  assert.deepEqual({pendingHigh:rows[0].pendingHigh,pendingMedium:rows[0].pendingMedium,reviewOwner:rows[0].reviewOwner},{pendingHigh:4,pendingMedium:7,reviewOwner:'张三'});
+  assert.deepEqual({pendingHigh:rows[2].pendingHigh,pendingMedium:rows[2].pendingMedium,reviewOwner:rows[2].reviewOwner},{pendingHigh:0,pendingMedium:0,reviewOwner:''});
   for (const query of ['CN115866724B', '数据发送', '张三', '爱立信', 'Ericsson', 'energy consumption']) {
     assert.deepEqual(findHierarchySearchResults(rows, query).results.map(row => row.projectId), ['patent-1']);
   }

@@ -73,10 +73,13 @@ function hierarchySearchResults(){
   const {results,total}=findHierarchySearchResults(hierarchySearchRows,state.hierarchySearchQuery);
   if(!state.hierarchySearchQuery.trim())return '';
   if(!total)return '<p class="hierarchy-search-empty">当前页签没有匹配的主题、专利或已加载线索。</p>';
-  return `<p class="hierarchy-search-count">找到 ${total} 件专利${total>results.length?`，显示前 ${results.length} 件`:''}；点击结果后仅展开该专利。</p><div class="hierarchy-search-list">${results.map(row=>`<button class="hierarchy-search-result" data-action="jump-hierarchy-patent" data-theme="${esc(row.theme)}" data-project="${esc(row.projectId)}"><span>${esc(row.theme)} · ${esc(row.patentNumber || '专利号待补充')}</span><strong>${esc(row.title)}</strong></button>`).join('')}</div>`;
+  return `<p class="hierarchy-search-count">找到 ${total} 件专利${total>results.length?`，显示前 ${results.length} 件`:''}；点击结果后仅展开该专利。</p><div class="hierarchy-search-list">${results.map(row=>`<button class="hierarchy-search-result" data-action="jump-hierarchy-patent" data-theme="${esc(row.theme)}" data-project="${esc(row.projectId)}"><span class="hierarchy-search-result-head"><span>${esc(row.theme)} · ${esc(row.patentNumber || '专利号待补充')}</span><span class="hierarchy-search-clue-counts">${pill(`待处理 高 ${row.pendingHigh}`,'red')}${pill(`待处理 中 ${row.pendingMedium}`,'amber')}</span></span><strong>${esc(row.title)}</strong><small>与“审核分工”使用同一统计口径${row.reviewOwner?` · 责任人 ${esc(row.reviewOwner)}`:''}</small></button>`).join('')}</div>`;
+}
+function reviewAssignmentPendingByProject(){
+  return Object.fromEntries((state.reviewAssignment?.rows || []).flatMap(row=>(row.patents || []).map(patent=>[patent.projectId,{pendingHigh:patent.pendingHigh,pendingMedium:patent.pendingMedium,reviewOwner:row.reviewOwner}])));
 }
 function hierarchySearchPanel(themes){
-  hierarchySearchRows=buildHierarchySearchIndex(themes);
+  hierarchySearchRows=buildHierarchySearchIndex(themes,reviewAssignmentPendingByProject());
   return `<div class="hierarchy-search-panel"><label for="hierarchy-search">查找当前页签中的技术主题、专利或已加载线索</label><input id="hierarchy-search" class="input" type="search" autocomplete="off" value="${esc(state.hierarchySearchQuery)}" placeholder="输入主题、专利号、名称或厂商；Ctrl/⌘+F 可直达" aria-controls="hierarchy-search-results"><div id="hierarchy-search-results" aria-live="polite">${hierarchySearchResults()}</div></div>`;
 }
 function openHierarchySearchResult(theme,projectId){
