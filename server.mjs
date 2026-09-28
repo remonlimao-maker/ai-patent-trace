@@ -23,7 +23,7 @@ import { extractClaims, inspectClaimUpdateRow, inspectPatentDocument, inspectPat
 import { Scanner } from './lib/scanner.mjs';
 import { scanArchiveRoot } from './lib/scan-archive.mjs';
 import { evidenceCaseSummary, recordHumanReview, syncEvidenceCase } from './lib/evidence-case.mjs';
-import { archiveEvidenceCase, archiveEvidenceDocument, evidenceLibrarySummary, rebuildEvidenceLibrary } from './lib/evidence-library.mjs';
+import { archiveEvidenceCase, archiveEvidenceDocument, ensureEvidenceLibrary, evidenceLibrarySummary, rebuildEvidenceLibrary } from './lib/evidence-library.mjs';
 import { publicEvidenceFeed, setEvidencePublication } from './lib/public-evidence.mjs';
 import { PatsnapClient, PATSNAP_PATENT_INFO_URL } from './lib/patsnap.mjs';
 import { createReviewWorkbook, scanReviewRelations, evidenceReviewRelations } from './lib/review-workbook.mjs';
@@ -117,7 +117,7 @@ export function createApp(options={}) {
     if(before!==`${document.targetCompanyId || ''}:${Boolean(document.inScope)}`)saveEvidenceDocument(document);
   }};
   migrateLegacyScanReferences();relinkDocuments();
-  rebuildEvidenceLibrary(store);
+  ensureEvidenceLibrary(store);
   const scanReviewFor=(scanItemId,detailed=false)=>{if(!scanItemId)return null;try{const scan=store.scanItem(scanItemId),triage=scan.triage || null,base={scanItemId:scan.id,sourceType:scan.sourceType,lane:scan.lane,query:scan.query || '',capturedAt:scan.capturedAt,publishedDate:scan.publishedDate || null,kind:scan.kind,suspicious:Boolean(scan.suspicious),evidenceQuality:scan.evidenceQuality || null,triage};return detailed?{...base,agentAssessments:scan.agentAssessments || [],screening:scan.screening || [],patentStates:scan.patentStates || {}}:base;}catch{return null;}};
   const evidenceList=()=>store.evidenceDocuments().map(stored=>{const document=hydrateEvidenceDocument(stored);classifyDocument(document);const {text,...summary}=document;return {...summary,scanReview:scanReviewFor(document.scanItemId),intakeStatus:document.intakeStatus || (document.attachments?.length?'accepted':'pending'),textPreview:text.slice(0,500)};});
   const patentImportContext=()=>{
@@ -243,7 +243,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.20',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.21',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){

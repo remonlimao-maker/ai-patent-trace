@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
 import { digest, id, newEvidenceDocument } from '../lib/domain.mjs';
-import { archiveEvidenceDocument, evidenceLibrarySummary, rebuildEvidenceLibrary } from '../lib/evidence-library.mjs';
+import { archiveEvidenceDocument, ensureEvidenceLibrary, evidenceLibrarySummary, rebuildEvidenceLibrary } from '../lib/evidence-library.mjs';
 
 test('manual candidate documents keep text, link, metadata and an original upload inside the patent folder',t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-evidence-library-')),store=new Store(directory);
@@ -27,6 +27,9 @@ test('manual candidate documents keep text, link, metadata and an original uploa
   const metadata=JSON.parse(readFileSync(join(clueDirectory,'metadata.json'),'utf8'));
   assert.equal(metadata.patent.projectId,projectId);assert.equal(metadata.originalUpload.name,'X1 teardown.pdf');assert.equal(metadata.legalConclusion,false);
   assert.equal(JSON.parse(readFileSync(join(clueDirectory,'patent-screening.json'),'utf8'))[0].status,'candidate');
+
+  const preserved=readFileSync(join(clueDirectory,'content.txt'),'utf8'),ensured=ensureEvidenceLibrary(store);
+  assert.equal(ensured.reused,true);assert.equal(ensured.archived,0);assert.equal(readFileSync(join(clueDirectory,'content.txt'),'utf8'),preserved);
 
   const rebuilt=rebuildEvidenceLibrary(store);assert.equal(rebuilt.patentCount,1);assert.equal(rebuilt.clueCount,1);assert.equal(rebuilt.archived,1);
 });
