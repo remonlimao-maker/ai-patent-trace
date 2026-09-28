@@ -54,8 +54,8 @@ test('disputed medium remains in monitoring export while low relevance is exclud
 });
 
 test('evidence export includes unresolved cases and excludes closed cases',()=>{
-  const pending={id:'e1',scanItemId:'s1',title:'产品手册',url:'https://example.com/manual',company:'厂商甲',currentSuspicious:true,candidates:[{projectId:'p1',score:90},{projectId:'p2',score:70}],currentTriage:{tier:'high',patentProjectIds:['p1'],reason:'独立权利要求关联'},patentStates:{p1:{triage:{tier:'high'}}},humanReview:{status:'pending'}};
-  const closed={...pending,id:'e2',humanReview:{status:'closed'}};
+  const pending={id:'e1',scanItemId:'s1',title:'产品手册',url:'https://example.com/manual',company:'厂商甲',currentSuspicious:true,candidates:[{projectId:'p1',score:90},{projectId:'p2',score:70}],currentTriage:{tier:'high',patentProjectIds:['p1'],reason:'独立权利要求关联'},patentStates:{p1:{triage:{tier:'high'}}},patentReviews:{p1:{humanReview:{status:'pending'}}}};
+  const closed={...pending,id:'e2',patentReviews:{p1:{humanReview:{status:'closed'}}}};
   const relations=evidenceReviewRelations(projects,[pending,closed]);assert.equal(relations.length,1);assert.equal(relations[0].patent.id,'p1');assert.equal(relations[0].tier,'high');
   const rows=reviewWorkbookRows(relations);assert.equal(rows.summary.length,1);assert.equal(rows.details[0][15],'e1');
 });

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
 import { digest, id, now } from '../lib/domain.mjs';
-import { evidenceCaseSummary, recordHumanReview, syncEvidenceCase } from '../lib/evidence-case.mjs';
+import { evidenceCaseSummary, recordEvidenceRelationReview, recordHumanReview, syncEvidenceCase } from '../lib/evidence-case.mjs';
 import { evidenceLibrarySummary } from '../lib/evidence-library.mjs';
 
 function suspiciousItem(){
@@ -55,4 +55,18 @@ test('human conclusions require named reviewers and preserve review history',t=>
   evidence=recordHumanReview(store.evidenceCase(evidence.id),{status:'escalated',conclusion:'potential_infringement',reviewerRole:'patent_attorney',reviewer:'王代理师',note:'逐项比对已接近完整覆盖，提交律师复核。'});store.saveEvidenceCase(evidence);
   assert.equal(evidence.reviewHistory.length,1);assert.equal(evidence.reviewHistory[0].reviewer,'李工');assert.equal(evidence.humanReview.reviewer,'王代理师');assert.equal(evidence.humanReview.humanAuthored,true);
   assert.throws(()=>recordHumanReview(evidence,{status:'automatic',conclusion:'undetermined',reviewerRole:'other',reviewer:'系统',note:'自动结论'}),/状态无效/);
+});
+
+test('human review is isolated by patent and evidence relation',t=>{
+  const directory=mkdtempSync(join(tmpdir(),'patent-relation-review-')),store=new Store(directory);
+  t.after(()=>{store.close();rmSync(directory,{recursive:true,force:true});});
+  const item=suspiciousItem(),firstProjectId=item.screening[0].projectId,secondProjectId=id();
+  item.screening.push({...item.screening[0],projectId:secondProjectId,patentNumber:'CN-TEST-2',title:'另一件无线专利',score:72});
+  store.saveScanItem(item);const evidence=syncEvidenceCase(store,item);
+  const saved=store.saveEvidenceRelationReview(recordEvidenceRelationReview(null,evidence.id,firstProjectId,{status:'closed',conclusion:'continue_investigation',reviewerRole:'patent_engineer',reviewer:'李工',note:'只完成第一件专利与该资料的比对。'}));
+  assert.equal(saved.humanReview.status,'closed');
+  assert.equal(store.evidenceRelationReview(evidence.id,secondProjectId),null);
+  const revised=store.saveEvidenceRelationReview(recordEvidenceRelationReview(saved,evidence.id,firstProjectId,{status:'escalated',conclusion:'potential_infringement',reviewerRole:'patent_attorney',reviewer:'王代理师',note:'第一件专利关系升级复核。'}));
+  assert.equal(revised.reviewHistory.length,1);assert.equal(revised.reviewHistory[0].reviewer,'李工');
+  assert.equal(store.evidenceRelationReview(evidence.id,secondProjectId),null);
 });

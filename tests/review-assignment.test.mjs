@@ -14,12 +14,12 @@ test('review assignment snapshot keeps whole-patent ownership and tracks complet
     {id:'s2',status:'new',evidenceQuality:{accepted:true},screening:[{projectId:'p2',status:'candidate'}],patentStates:{p2:{status:'reviewed',triage:triage('low',{submitterTier:'medium',decision:'downgrade'})}}},
     {id:'ignored-before',status:'ignored',evidenceQuality:{accepted:true},screening:[{projectId:'p1',status:'candidate'}],patentStates:{p1:{status:'ignored',triage:triage('medium')}}}
   ];
-  const evidenceCases=[{id:'e2',scanItemId:'s2',candidates:[{projectId:'p2'}],patentStates:scanItems[1].patentStates,currentSuspicious:false,humanReview:{status:'pending'}}];
+  const evidenceCases=[{id:'e2',scanItemId:'s2',candidates:[{projectId:'p2'}],patentStates:scanItems[1].patentStates,currentSuspicious:false,patentReviews:{p2:{humanReview:{status:'pending'}}}}];
   const plan=createReviewAssignmentPlan({projects,scanItems,evidenceCases,createdAt:'2026-09-23T00:00:00.000Z'});
   assert.equal(plan.pairs.length,2);
   let report=buildReviewAssignmentReport({plan,projects,scanItems,evidenceCases});
   assert.equal(report.summary.patents,2);assert.equal(report.summary.pending,2);assert.equal(report.summary.completed,0);assert.equal(report.summary.workload,160);
-  scanItems[0].patentStates.p1.status='ignored';evidenceCases[0].humanReview.status='closed';
+  scanItems[0].patentStates.p1.status='ignored';evidenceCases[0].patentReviews.p2.humanReview.status='closed';
   report=buildReviewAssignmentReport({plan,projects,scanItems,evidenceCases});
   assert.equal(report.summary.pending,0);assert.equal(report.summary.completed,2);assert.equal(report.rows.find(row=>row.reviewOwner==='甲').completedHigh,1);assert.equal(report.rows.find(row=>row.reviewOwner==='乙').completedMedium,1);
 });
@@ -27,9 +27,9 @@ test('review assignment snapshot keeps whole-patent ownership and tracks complet
 test('case-only assignment relations refresh after human review closes',()=>{
   const project={id:'p1',patentNumber:'CN1',title:'节能方法',reviewOwner:'甲',isDemo:false};
   const plan={version:1,createdAt:'2026-09-28T00:00:00.000Z',pairs:[{sourceId:'case:e1',projectId:'p1',tier:'high'}]};
-  const evidenceCases=[{id:'e1',scanItemId:'',humanReview:{status:'in_review'}}];
+  const evidenceCases=[{id:'e1',scanItemId:'',patentReviews:{p1:{humanReview:{status:'in_review'}}}}];
   let report=buildReviewAssignmentReport({plan,projects:[project],scanItems:[],evidenceCases});
   assert.equal(report.summary.pending,1);assert.equal(report.summary.completed,0);
-  evidenceCases[0].humanReview.status='closed';report=buildReviewAssignmentReport({plan,projects:[project],scanItems:[],evidenceCases});
+  evidenceCases[0].patentReviews.p1.humanReview.status='closed';report=buildReviewAssignmentReport({plan,projects:[project],scanItems:[],evidenceCases});
   assert.equal(report.summary.pending,0);assert.equal(report.summary.completed,1);assert.equal(report.summary.completionRate,100);
 });

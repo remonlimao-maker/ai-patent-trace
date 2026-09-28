@@ -22,7 +22,7 @@ import { ensurePatentIndex, hybridScreenEvidence, indexPatent, rebuildPatentVect
 import { extractClaims, inspectClaimUpdateRow, inspectPatentDocument, inspectPatentSpreadsheetRow, patentKey, prepareClaimText } from './lib/patent-import.mjs';
 import { Scanner } from './lib/scanner.mjs';
 import { scanArchiveRoot } from './lib/scan-archive.mjs';
-import { evidenceCaseSummary, recordHumanReview, syncEvidenceCase } from './lib/evidence-case.mjs';
+import { emptyHumanReview, evidenceCaseSummary, recordEvidenceRelationReview, syncEvidenceCase } from './lib/evidence-case.mjs';
 import { archiveEvidenceCase, archiveEvidenceDocument, ensureEvidenceLibrary, evidenceLibrarySummary, rebuildEvidenceLibrary } from './lib/evidence-library.mjs';
 import { publicEvidenceFeed, setEvidencePublication } from './lib/public-evidence.mjs';
 import { PatsnapClient, PATSNAP_PATENT_INFO_URL } from './lib/patsnap.mjs';
@@ -158,12 +158,12 @@ export function createApp(options={}) {
       ignored:data.ignoredItems.length,history:data.historyItems.length,promoted:data.promotedItems.length,unmatched:data.qualityItems.length-data.matchedItems.length,filtered:data.allItems.length-data.qualityItems.length,activeRelations:relationCounts.active,ignoredRelations:relationCounts.ignored,historyRelations:relationCounts.history,activeTierCounts:tierCounts.active,ignoredTierCounts:tierCounts.ignored,historyTierCounts:tierCounts.history,archived:archived.length,archiveCopies:archived.reduce((sum,item)=>sum+(Number(item.archive?.copies) || 0),0)}};
   };
   const monitoringPatent=projectId=>{const data=monitoringSets(),items=[],ignoredItems=[],historyItems=[];for(const item of data.matchedItems){const candidate=data.candidateRows(item).find(row=>row.projectId===projectId);if(!candidate)continue;const status=data.relationStatus(item,candidate);if(status==='promoted')continue;const state=item.patentStates?.[projectId],relation={...item,screening:[candidate],patentStates:state?{[projectId]:state}:{}};(status==='history'?historyItems:status==='ignored'?ignoredItems:items).push(relation);}return {projectId,revision:`${data.scope.updatedAt || ''}:${data.allItems.reduce((latest,item)=>String(item.updatedAt || item.capturedAt || '')>latest?String(item.updatedAt || item.capturedAt):latest,'')}`,items,ignoredItems,historyItems};};
-  const reviewCaseSummaries=()=>{const scope=store.scope(),scanById=new Map(store.scanItemSummaries().map(scan=>[scan.id,scan]));return store.evidenceCaseSummaries().map(summary=>{const scan=scanById.get(summary.scanItemId);if(scan){summary.candidates=scan.screening || summary.candidates;summary.patentStates=scan.patentStates || {};}summary.historySuccessProjectIds=(summary.candidates || []).filter(candidate=>historySuccessGroup(scope,candidate.projectId,scan || summary)).map(candidate=>candidate.projectId);return summary;});};
+  const reviewCaseSummaries=()=>{const scope=store.scope(),scanById=new Map(store.scanItemSummaries().map(scan=>[scan.id,scan])),reviewsByCase=new Map();for(const review of store.evidenceRelationReviews()){const reviews=reviewsByCase.get(review.evidenceCaseId) || {};reviews[review.projectId]=review;reviewsByCase.set(review.evidenceCaseId,reviews);}return store.evidenceCaseSummaries().map(summary=>{const scan=scanById.get(summary.scanItemId);if(scan){summary.candidates=scan.screening || summary.candidates;summary.patentStates=scan.patentStates || {};}summary.patentReviews=reviewsByCase.get(summary.id) || {};summary.historySuccessProjectIds=(summary.candidates || []).filter(candidate=>historySuccessGroup(scope,candidate.projectId,scan || summary)).map(candidate=>candidate.projectId);return summary;});};
+  const reviewProjectIds=item=>{const ids=new Set([...(item.currentTriage?.patentProjectIds || []),...Object.keys(item.patentReviews || {})]);if(!ids.size)for(const candidate of item.candidates || [])if(candidate.projectId)ids.add(candidate.projectId);return [...ids];};
   const reviewCases=()=>{
-    const cases=reviewCaseSummaries(),selectedIds=item=>item.currentTriage?.patentProjectIds?.length?item.currentTriage.patentProjectIds:(item.candidates || []).map(candidate=>candidate.projectId),activeCases=cases.filter(item=>{const ids=selectedIds(item);return !ids.length || ids.some(projectId=>!item.historySuccessProjectIds.includes(projectId));}),statuses=activeCases.map(item=>item.humanReview.status);
-    const stages=activeCases.map(item=>reviewWorkflowStage(item.humanReview));
-    return {cases,library:evidenceLibrarySummary(store),stats:{total:activeCases.length,history:cases.filter(item=>selectedIds(item).some(projectId=>item.historySuccessProjectIds.includes(projectId))).length,pending:statuses.filter(value=>value==='pending').length,inReview:statuses.filter(value=>['in_review','needs_evidence','escalated'].includes(value)).length,
-      closed:statuses.filter(value=>value==='closed').length,todo:stages.filter(value=>value==='todo').length,nextStep:stages.filter(value=>value==='next').length,stopped:stages.filter(value=>value==='stopped').length,expertOpinions:activeCases.filter(item=>item.humanReview.conclusion==='infringement_opinion').length}};
+    const cases=reviewCaseSummaries(),relations=cases.flatMap(item=>reviewProjectIds(item).map(projectId=>({item,projectId,review:item.patentReviews?.[projectId]?.humanReview || emptyHumanReview(),historical:item.historySuccessProjectIds.includes(projectId)}))),activeRelations=relations.filter(row=>!row.historical),statuses=activeRelations.map(row=>row.review.status),stages=activeRelations.map(row=>reviewWorkflowStage(row.review));
+    return {cases,library:evidenceLibrarySummary(store),stats:{total:activeRelations.length,history:relations.filter(row=>row.historical).length,pending:statuses.filter(value=>value==='pending').length,inReview:statuses.filter(value=>['in_review','needs_evidence','escalated'].includes(value)).length,
+      closed:statuses.filter(value=>value==='closed').length,todo:stages.filter(value=>value==='todo').length,nextStep:stages.filter(value=>value==='next').length,stopped:stages.filter(value=>value==='stopped').length,expertOpinions:activeRelations.filter(row=>row.review.conclusion==='infringement_opinion').length}};
   };
   const reviewAssignment=()=>{
     const projects=store.projects(),scanItems=store.scanItemSummaries(),evidenceCases=reviewCaseSummaries(),scope=store.scope(),plan=scope.reviewAssignmentPlan || createReviewAssignmentPlan({projects,scanItems,evidenceCases,scope});
@@ -246,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.27',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.28',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
@@ -284,11 +284,27 @@ export function createApp(options={}) {
       const reviewCaseMatch=path.match(/^\/api\/review-cases\/([a-f0-9-]+)$/);
       if(reviewCaseMatch){
         const evidence=store.evidenceCase(reviewCaseMatch[1]);
-        if(req.method==='GET'){let scanStatus='unknown';try{scanStatus=store.scanItem(evidence.scanItemId).status;}catch{/* The immutable evidence package remains readable if the source index is unavailable. */}return json(res,{...evidence,scanStatus});}
-        if(req.method==='PATCH'){const input=await body(req),current=store.evidenceCase(reviewCaseMatch[1]),saved=store.saveEvidenceCase(recordHumanReview(current,input));archiveEvidenceCase(store,saved);return json(res,saved);}
+        if(req.method==='GET'){let scanStatus='unknown',scanSummary=null;try{scanSummary=store.scanItemSummary(evidence.scanItemId);scanStatus=scanSummary.status;}catch{/* The immutable evidence package remains readable if the source index is unavailable. */}const patentReviews=Object.fromEntries(store.evidenceRelationReviews(evidence.id).map(review=>[review.projectId,review]));return json(res,{...evidence,candidates:scanSummary?.screening || evidence.candidates,patentStates:scanSummary?.patentStates || {},patentReviews,scanStatus});}
+        if(req.method==='PATCH'){
+          const input=await body(req),projectId=String(input.projectId || '').trim(),current=store.evidenceCase(reviewCaseMatch[1]),candidateIds=new Set((current.candidates || []).map(candidate=>candidate.projectId));
+          try{for(const candidate of store.scanItemSummary(current.scanItemId)?.screening || [])candidateIds.add(candidate.projectId);}catch{/* An immutable evidence case can outlive its scan index. */}
+          if(!projectId)throw new AppError('请选择本次人工审核对应的具体专利');if(!candidateIds.has(projectId))throw new AppError('该资料没有关联到所选专利，请刷新后重试',409);
+          const saved=store.saveEvidenceRelationReview(recordEvidenceRelationReview(store.evidenceRelationReview(current.id,projectId),current.id,projectId,input));archiveEvidenceCase(store,{...current,patentReviews:Object.fromEntries(store.evidenceRelationReviews(current.id).map(review=>[review.projectId,review]))});return json(res,saved);
+        }
       }
       const publicationMatch=path.match(/^\/api\/review-cases\/([a-f0-9-]+)\/publication$/);
-      if(req.method==='PATCH' && publicationMatch){const input=await body(req),evidence=store.evidenceCase(publicationMatch[1]),saved=store.saveEvidenceCase(setEvidencePublication(evidence,input));archiveEvidenceCase(store,saved);return json(res,evidenceCaseSummary(saved));}
+      if(req.method==='PATCH' && publicationMatch){
+        const input=await body(req),evidence=store.evidenceCase(publicationMatch[1]);let publicationSource=evidence;
+        if(input.published){
+          const projectId=String(input.projectId || '').trim(),relationReview=projectId?store.evidenceRelationReview(evidence.id,projectId):null;
+          if(!projectId)throw new AppError('请选择要公开的具体专利—资料审核关系');
+          if(!relationReview)throw new AppError('必须先保存该专利与资料的具名人工复查意见，才能公开发布');
+          let relationAssessment=evidence.consensus;try{relationAssessment=store.scanItem(evidence.scanItemId)?.patentStates?.[projectId]?.triage || relationAssessment;}catch{/* The evidence snapshot remains publishable if the live scan row was archived. */}
+          publicationSource={...evidence,humanReview:relationReview.humanReview,consensus:relationAssessment,candidates:(evidence.candidates || []).filter(candidate=>candidate.projectId===projectId)};
+        }
+        const updated=setEvidencePublication(publicationSource,input);evidence.publication=updated.publication;evidence.publicationHistory=updated.publicationHistory;
+        const saved=store.saveEvidenceCase(evidence);archiveEvidenceCase(store,{...saved,patentReviews:Object.fromEntries(store.evidenceRelationReviews(saved.id).map(review=>[review.projectId,review]))});return json(res,evidenceCaseSummary(saved));
+      }
       if(req.method==='PATCH' && path==='/api/monitoring/config')return json(res,scanner.saveConfig(await body(req)));
       if(req.method==='POST' && path==='/api/monitoring/runs'){
         const input=await body(req),mode=String(input.mode || (input.projectId?'single':'reanalyze_all')),analysis=patentAnalysis().filter(item=>item.eligible),pending=analysis.filter(item=>!item.analyzed),projectId=String(input.projectId || '').trim();let projectIds=[],trigger='manual';
