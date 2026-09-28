@@ -21,8 +21,12 @@ if [[ -n "$MODE" && "$MODE" != "--public" ]]; then
   exit 1
 fi
 
-SSH=(ssh -i "$SSH_KEY" -o IdentitiesOnly=yes)
-RSYNC_SSH="ssh -i $SSH_KEY -o IdentitiesOnly=yes"
+CONTROL_DIRECTORY="$(mktemp -d /tmp/ai-pt-ssh.XXXXXX)"
+CONTROL_PATH="$CONTROL_DIRECTORY/control"
+SSH=(ssh -i "$SSH_KEY" -o IdentitiesOnly=yes -o ControlMaster=auto -o ControlPersist=120 -o ControlPath="$CONTROL_PATH")
+RSYNC_SSH="ssh -i $SSH_KEY -o IdentitiesOnly=yes -o ControlMaster=auto -o ControlPersist=120 -o ControlPath=$CONTROL_PATH"
+cleanup(){ "${SSH[@]}" -O exit "$REMOTE" >/dev/null 2>&1 || true; rmdir "$CONTROL_DIRECTORY" >/dev/null 2>&1 || true; }
+trap cleanup EXIT
 
 "${SSH[@]}" "$REMOTE" 'sudo install -d -m 0750 -o "$USER" -g "$USER" /opt/ai-patent-trace'
 rsync -az --delete-delay \
