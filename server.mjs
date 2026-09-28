@@ -13,7 +13,7 @@ import { RELEVANCE_TIERS, relevanceTier } from './public/relevance.js';
 import { companyKeyFor, historySuccessGroup } from './public/history-success.js';
 import { PATENT_THEMES, patentTheme } from './public/theme.js';
 import { reviewWorkflowStage } from './public/review-workflow.js';
-import { AppError, id, now, normalize, required, safeURL, source, newProject, newEvidenceDocument, claimSetCandidates, splitPatentClaims, inferClaimDependency, validateClaims, productSummary, STATUSES, EVIDENCE_TYPES, archiveMappings, targetCompany, matchTargetCompany, companyKey, resetClaimsApproval, reconcileClaimText } from './lib/domain.mjs';
+import { AppError, id, now, normalize, required, safeURL, source, newProject, newEvidenceDocument, claimSetCandidates, splitPatentClaims, inferClaimDependency, validateClaims, productSummary, STATUSES, EVIDENCE_TYPES, archiveMappings, targetCompany, matchTargetCompany, companyIdentityConflict, resetClaimsApproval, reconcileClaimText } from './lib/domain.mjs';
 import { settingsManager, loadEnv, MODEL_PROVIDERS } from './lib/settings.mjs';
 import { importDocument, extractPDFText, fileBytes, parsePatentWorkbook } from './lib/importer.mjs';
 import { markdownReport, csvReport } from './lib/report.mjs';
@@ -34,9 +34,9 @@ const ROOT=dirname(fileURLToPath(import.meta.url));
 loadEnv(ROOT);
 
 function assertUniqueCompany(scope,candidate,excludeId='') {
-  const keys=new Set([candidate.name,...candidate.aliases].map(companyKey).filter(Boolean));
-  const conflict=scope.targetCompanies.find(company=>company.id!==excludeId && [company.name,...(company.aliases || [])].some(name=>keys.has(companyKey(name))));
-  if(conflict)throw new AppError(`“${conflict.name}”已使用相同的正式名称或别名`);
+  const conflict=companyIdentityConflict(scope.targetCompanies,candidate,excludeId);
+  if(conflict?.field==='name')throw new AppError(`“${conflict.company.name}”已使用相同的正式名称或别名`);
+  if(conflict?.field==='website')throw new AppError(`该官网与已有厂商“${conflict.company.name}”相同，请编辑已有厂商，不要重复添加`);
 }
 
 function hostnameFrom(value){
@@ -246,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.24',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.25',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){

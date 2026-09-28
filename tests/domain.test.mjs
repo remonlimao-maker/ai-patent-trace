@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDemo } from '../lib/demo.mjs';
-import { claimSetCandidates, splitPatentClaims, inferClaimDependency, validateClaims, validateMappings, claimVariants, productSummary, source, newEvidenceDocument, screenEvidence, archiveMappings, targetCompany, matchTargetCompany, newProject, reconcileClaimText } from '../lib/domain.mjs';
+import { claimSetCandidates, splitPatentClaims, inferClaimDependency, validateClaims, validateMappings, claimVariants, productSummary, source, newEvidenceDocument, screenEvidence, archiveMappings, targetCompany, matchTargetCompany, companyIdentityConflict, companyWebsiteHost, newProject, reconcileClaimText } from '../lib/domain.mjs';
 import { markdownReport, csvReport } from '../lib/report.mjs';
 
 test('demo has traceable evidence and missing evidence never becomes complete',()=>{
@@ -125,9 +125,12 @@ test('editing one claim preserves every unchanged decomposition and mapping',()=
 });
 
 test('target companies normalize lists and match formal names or aliases',()=>{
-  const company=targetCompany({name:'测试科技有限公司',aliases:'Test Tech、测试科技；Test-Tech',markets:'中国, 欧洲',productLines:'5G 模组\n基带芯片',website:'https://example.com'});
-  assert.deepEqual(company.aliases,['Test Tech','测试科技']);assert.equal(company.markets.length,2);assert.equal(company.status,'active');
+  const company=targetCompany({name:'测试科技有限公司',aliases:'Test Tech、测试科技；Test-Tech',categories:'传统RAN、Open RAN、传统RAN',markets:'中国, 欧洲',productLines:'5G 模组\n基带芯片',website:'https://example.com'});
+  assert.deepEqual(company.aliases,['Test Tech','测试科技']);assert.deepEqual(company.categories,['传统RAN','Open RAN']);assert.equal(company.markets.length,2);assert.equal(company.status,'active');
   assert.equal(matchTargetCompany('Test-Tech',[company]).id,company.id);assert.equal(matchTargetCompany('测试科技',[company]).id,company.id);
+  assert.equal(companyWebsiteHost('https://www.example.com/products'),'example.com');
+  assert.equal(companyIdentityConflict([company],targetCompany({name:'Another',website:'https://docs.example.com'})).field,'website');
+  assert.equal(companyIdentityConflict([company],targetCompany({name:'Other',website:'https://other.example'})),null);
   assert.equal(matchTargetCompany('其他公司',[company]),null);assert.throws(()=>targetCompany({name:'测试',website:'javascript:alert(1)'}),/有效/);assert.throws(()=>targetCompany({name:'测试',status:'deleted'}),/状态/);
 });
 

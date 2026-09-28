@@ -87,6 +87,7 @@ test('a supplied homepage becomes a domain-scoped technical search instead of fa
   assert.equal(run.status,'completed');assert.equal(run.counts.domainSeeds,1);assert.equal(run.counts.directUrls,0);assert.equal(run.counts.directFailures,0);assert.ok(run.events.some(event=>/官网首页转换为站内技术资料检索入口/.test(event.message)));assert.ok(searched.some(query=>query.includes('site:docs.acme.example')));assert.equal(store.scanItemByURL(seed),null);assert.equal(store.scanItemByURL(technicalURL).evidenceQuality.accepted,true);
   const company=store.scope().targetCompanies.find(item=>item.name==='Vendor Collection');
   assert.throws(()=>scanner.start('single_patent',project.id,{companyScope:{mode:'existing',companyId:company.id,sourceUrls:[seed],onlySupplied:true}}),/官网首页只能作为站内检索入口/);
+  assert.throws(()=>scanner.start('single_patent',project.id,{companyScope:{mode:'new',newCompany:{name:'Different Collection',website:'https://sub.portfolio.example'}}}),/相同官网/);
 });
 
 test('new-company document can be analyzed without a search key, including a directed model check',async t=>{
