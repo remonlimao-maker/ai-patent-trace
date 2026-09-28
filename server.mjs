@@ -246,7 +246,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.32',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.33',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
@@ -710,7 +710,7 @@ export function createApp(options={}) {
           return json(res,enrich(store.saveProject(p)));
         }
       }
-      if(req.method==='GET' && ['/', '/app.js','/relevance.js','/theme.js','/history-success.js','/hierarchy-search.js','/review-workflow.js','/styles.css','/font.css','/favicon.svg','/login','/login/','/login.js','/login.css','/public','/public/','/public-readonly.js','/public-readonly.css'].includes(path)) {
+      if(req.method==='GET' && ['/', '/app.js','/relevance.js','/theme.js','/history-success.js','/hierarchy-search.js','/intake-hierarchy.js','/review-workflow.js','/styles.css','/font.css','/favicon.svg','/login','/login/','/login.js','/login.css','/public','/public/','/public-readonly.js','/public-readonly.css'].includes(path)) {
         const filename=path==='/'?'index.html':['/login','/login/'].includes(path)?'login.html':['/public','/public/'].includes(path)?'public-readonly.html':path.slice(1);
         const types={html:'text/html',js:'text/javascript',css:'text/css',svg:'image/svg+xml'};
         res.writeHead(200,{'Content-Type':`${types[filename.split('.').pop()]}; charset=utf-8`});return res.end(await readFile(join(ROOT,'public',filename)));
