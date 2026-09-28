@@ -33,3 +33,13 @@ test('case-only assignment relations refresh after human review closes',()=>{
   evidenceCases[0].patentReviews.p1.humanReview.status='closed';report=buildReviewAssignmentReport({plan,projects:[project],scanItems:[],evidenceCases});
   assert.equal(report.summary.pending,0);assert.equal(report.summary.completed,1);assert.equal(report.summary.completionRate,100);
 });
+
+test('a patent-document relation moved to intake is no longer pending evidence review',()=>{
+  const scanItems=[{id:'s1',status:'promoted',evidenceQuality:{accepted:true},screening:[{projectId:'p1',status:'candidate'}],patentStates:{p1:{status:'reviewed',triage:triage('medium')}}}];
+  const evidenceCases=[{id:'e1',scanItemId:'s1',candidates:[{projectId:'p1'}],patentStates:scanItems[0].patentStates,currentTriage:triage('medium',{patentProjectIds:['p1']}),promotedProjectIds:['p1'],patentReviews:{}}];
+  const plan=createReviewAssignmentPlan({projects:[projects[0]],scanItems,evidenceCases});
+  assert.deepEqual(plan.pairs,[]);
+  const legacyPlan={version:1,createdAt:'2026-09-28T00:00:00.000Z',pairs:[{sourceId:'s1',projectId:'p1',tier:'medium'}]};
+  const report=buildReviewAssignmentReport({plan:legacyPlan,projects:[projects[0]],scanItems,evidenceCases});
+  assert.equal(report.summary.pending,0);
+});

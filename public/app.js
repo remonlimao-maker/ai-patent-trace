@@ -74,7 +74,7 @@ function hierarchySearchResults(){
   const {results,total}=findHierarchySearchResults(hierarchySearchRows,state.hierarchySearchQuery);
   if(!state.hierarchySearchQuery.trim())return '';
   if(!total)return '<p class="hierarchy-search-empty">当前页签没有匹配的主题、专利或已加载线索。</p>';
-  return `<p class="hierarchy-search-count">找到 ${total} 件专利${total>results.length?`，显示前 ${results.length} 件`:''}；点击结果后仅展开该专利。</p><div class="hierarchy-search-list">${results.map(row=>`<button class="hierarchy-search-result" data-action="jump-hierarchy-patent" data-theme="${esc(row.theme)}" data-project="${esc(row.projectId)}"><span class="hierarchy-search-result-head"><span>${esc(row.theme)} · ${esc(row.patentNumber || '专利号待补充')}</span><span class="hierarchy-search-clue-counts">${pill(`待处理 高 ${row.pendingHigh}`,'red')}${pill(`待处理 中 ${row.pendingMedium}`,'amber')}</span></span><strong>${esc(row.title)}</strong><small>与“审核分工”使用同一统计口径${row.reviewOwner?` · 责任人 ${esc(row.reviewOwner)}`:''}</small></button>`).join('')}</div>`;
+  return `<p class="hierarchy-search-count">找到 ${total} 件专利${total>results.length?`，显示前 ${results.length} 件`:''}；点击结果后仅展开该专利。</p><div class="hierarchy-search-list">${results.map(row=>`<button class="hierarchy-search-result" data-action="jump-hierarchy-patent" data-theme="${esc(row.theme)}" data-project="${esc(row.projectId)}"><span class="hierarchy-search-result-head"><span>${esc(row.theme)} · ${esc(row.patentNumber || '专利号待补充')}</span><span class="hierarchy-search-clue-counts">${pill(`人工复查 高 ${row.pendingHigh}`,'red')}${pill(`人工复查 中 ${row.pendingMedium}`,'amber')}</span></span><strong>${esc(row.title)}</strong><small>与“审核分工”使用同一高/中线索口径，不等于已转入“待核实线索”的数量${row.reviewOwner?` · 责任人 ${esc(row.reviewOwner)}`:''}</small></button>`).join('')}</div>`;
 }
 function reviewAssignmentPendingByProject(){
   return Object.fromEntries((state.reviewAssignment?.rows || []).flatMap(row=>(row.patents || []).map(patent=>[patent.projectId,{pendingHigh:patent.pendingHigh,pendingMedium:patent.pendingMedium,reviewOwner:row.reviewOwner}])));
@@ -311,11 +311,12 @@ function monitoringView(){
 
 const emptyRelationReview=()=>({status:'pending',conclusion:'undetermined',reviewer:'',reviewerRole:'other',note:'',reviewedAt:null,humanAuthored:true});
 const relationReviewFor=(evidence,projectId)=>evidence.patentReviews?.[projectId] || {humanReview:emptyRelationReview(),reviewHistory:[]};
-const reviewRelationProjectIds=evidence=>{const ids=new Set([...(evidence.currentTriage?.patentProjectIds || []),...Object.keys(evidence.patentReviews || {})]);for(const [projectId,patentState] of Object.entries(evidence.patentStates || {}))if(relevanceTier(patentState?.triage)==='medium_disputed')ids.add(projectId);return [...ids];};
+const reviewRawRelationProjectIds=evidence=>{const ids=new Set([...(evidence.currentTriage?.patentProjectIds || []),...Object.keys(evidence.patentReviews || {})]);for(const [projectId,patentState] of Object.entries(evidence.patentStates || {}))if(relevanceTier(patentState?.triage)==='medium_disputed')ids.add(projectId);return [...ids];};
+const reviewRelationProjectIds=evidence=>{const promoted=new Set(evidence.promotedProjectIds || []);return reviewRawRelationProjectIds(evidence).filter(projectId=>!promoted.has(projectId));};
 function reviewCasePatentGroups(cases,mode='active',workflowFilter='all'){
   const patents=new Map(state.portfolio.patents.filter(patent=>!patent.isDemo).map(patent=>[patent.id,patent])),groups=new Map();
   for(const evidence of cases){
-    const candidates=evidence.candidates || [],ids=reviewRelationProjectIds(evidence),selected=ids.length?ids.map(projectId=>candidates.find(candidate=>candidate.projectId===projectId) || {projectId,score:0,missing:true}):candidates;
+    const candidates=evidence.candidates || [],rawIds=reviewRawRelationProjectIds(evidence),ids=reviewRelationProjectIds(evidence),promoted=new Set(evidence.promotedProjectIds || []),selected=rawIds.length?ids.map(projectId=>candidates.find(candidate=>candidate.projectId===projectId) || {projectId,score:0,missing:true}):candidates.filter(candidate=>!promoted.has(candidate.projectId));
     for(const candidate of selected.length?selected:[{projectId:'unassigned',patentNumber:'待确认',title:'未关联现有专利',score:0}]){
       const historical=(evidence.historySuccessProjectIds || []).includes(candidate.projectId);if((mode==='history')!==historical)continue;
       const review=relationReviewFor(evidence,candidate.projectId),stage=reviewWorkflowStage(review.humanReview);if(workflowFilter!=='all' && stage!==workflowFilter)continue;

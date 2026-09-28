@@ -4,12 +4,20 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
-import { Scanner, assessPublicEvidence, buildScanQueries, canonicalURL, classifyPublicSource, defaultMonitoringConfig, normalizeMonitoringConfig } from '../lib/scanner.mjs';
+import { Scanner, assessPublicEvidence, attributeTargetCompany, buildScanQueries, canonicalURL, classifyPublicSource, defaultMonitoringConfig, normalizeMonitoringConfig } from '../lib/scanner.mjs';
 import { AppError, targetCompany } from '../lib/domain.mjs';
 import { createDemo } from '../lib/demo.mjs';
 import { indexPatent } from '../lib/vector.mjs';
 
 const waitFor=async predicate=>{for(let i=0;i<500;i++){const value=predicate();if(value)return value;await new Promise(resolve=>setTimeout(resolve,10));}throw new Error('timed out');};
+
+test('target company attribution requires an official domain or strong third-party evidence',()=>{
+  const nokia=targetCompany({name:'诺基亚',aliases:'Nokia',website:'https://www.nokia.com'});
+  assert.equal(attributeTargetCompany({title:'Device power saving in 5G',url:'https://www.nokia.com/blog/power-saving',text:'BWP adaptation'},nokia)?.id,nokia.id);
+  assert.equal(attributeTargetCompany({title:'Nokia AirScale teardown',url:'https://lab.example/teardown',text:'Independent analysis'},nokia)?.id,nokia.id);
+  assert.equal(attributeTargetCompany({title:'Network slicing dissertation',url:'https://theses.hal.science/paper.pdf',text:'Sorbonne University. Examiner: Dr. A (Nokia Bell Labs, France).'},nokia),null);
+  assert.equal(attributeTargetCompany({title:'Independent product analysis',url:'https://lab.example/report',text:'Nokia AirScale was measured. The Nokia radio was tested under load.'},nokia)?.id,nokia.id);
+});
 
 test('monitoring policy normalizes lists and validates enabled lanes',()=>{
   const config=normalizeMonitoringConfig({broadTopics:'Wi-Fi 7\n5G RedCap\nWi-Fi 7',watchDomains:'https://example.com/path',excludeDomains:'noise.example',sourceTypes:['manual','expert_blog'],maxQueries:6,maxResults:3});
