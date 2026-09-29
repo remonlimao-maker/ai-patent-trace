@@ -180,21 +180,45 @@ function portfolioView(){
     (demos.length?`<div class="section-title mt"><h2>虚构演示</h2></div><div class="panel panel-pad asset-list">${demos.map(assetRow).join('')}</div>`:'');
 }
 
+const excludedVendorCatalog=[
+  {name:'华为',aliases:['Huawei'],domains:['huawei.com']},
+  {name:'中兴',aliases:['ZTE'],domains:['zte.com.cn','zte.com']}
+];
+const vendorKey=value=>String(value || '').trim().toLocaleLowerCase().replace(/\s+/gu,'');
+const vendorHost=value=>{try{return new URL(value).hostname.toLocaleLowerCase().replace(/^www\./u,'');}catch{return '';}};
+function excludedScopeVendors(){
+  const config=state.monitoring.config || {},names=(config.excludeCompanies || []).map(value=>String(value).trim()).filter(Boolean),domains=(config.excludeDomains || []).map(value=>String(value).trim().toLocaleLowerCase().replace(/^www\./u,'')).filter(Boolean),usedNames=new Set(),usedDomains=new Set(),vendors=[];
+  for(const profile of excludedVendorCatalog){
+    const profileNames=[profile.name,...profile.aliases].map(vendorKey),matchedNames=names.filter(name=>profileNames.includes(vendorKey(name))),matchedDomains=domains.filter(domain=>profile.domains.some(profileDomain=>domain===profileDomain || domain.endsWith(`.${profileDomain}`) || profileDomain.endsWith(`.${domain}`)));
+    if(!matchedNames.length && !matchedDomains.length)continue;
+    matchedNames.forEach(name=>usedNames.add(vendorKey(name)));matchedDomains.forEach(domain=>usedDomains.add(domain));
+    vendors.push({...profile,aliases:[...new Set([...profile.aliases,...matchedNames.filter(name=>vendorKey(name)!==vendorKey(profile.name))])],domains:[...new Set([...matchedDomains,...profile.domains.filter(domain=>matchedDomains.includes(domain))])]});
+  }
+  for(const name of names)if(!usedNames.has(vendorKey(name)))vendors.push({name,aliases:[],domains:[]});
+  for(const domain of domains)if(!usedDomains.has(domain) && !vendors.some(vendor=>vendor.domains.includes(domain)))vendors.push({name:domain,aliases:[],domains:[domain]});
+  return vendors;
+}
+function scopeCompanyExcluded(company,excludedVendors){
+  const keys=[company.name,...(company.aliases || [])].map(vendorKey),host=vendorHost(company.website);
+  return excludedVendors.some(vendor=>[vendor.name,...(vendor.aliases || [])].map(vendorKey).some(key=>keys.includes(key)) || (vendor.domains || []).some(domain=>host===domain || host.endsWith(`.${domain}`)));
+}
 function scopeView(){
-  const companies=state.portfolio.scope?.targetCompanies || [], active=companies.filter(company=>company.status==='active');
+  const companies=state.portfolio.scope?.targetCompanies || [], excludedVendors=excludedScopeVendors(),miningCompanies=companies.filter(company=>!scopeCompanyExcluded(company,excludedVendors)),active=miningCompanies.filter(company=>company.status==='active');
   const linked=state.portfolio.documents.filter(document=>document.inScope).length;
   return heading('监测范围','先定义潜在目标厂商，再围绕其产品资料进行定向发现和证据初筛。',button('add-company','添加目标厂商','primary','plus'))+
     `<div class="banner blue">${icon('shield')}<span><strong>列入监测不代表认定侵权。</strong>正式名称与别名用于识别资料归属；暂停后不会进入新的自动发现范围，既有资料和调查记录仍会保留。</span></div>`+
-    `<section class="metrics" aria-label="监测范围指标">${[
-      ['目标厂商',companies.length,'家','building',`${active.length} 家当前启用`,'调查边界'],
+    `<section class="metrics scope-metrics" aria-label="监测范围指标">${[
+      ['挖掘目标厂商',miningCompanies.length,'家','building',`${active.length} 家当前启用`,'调查边界'],
       ['重点监测',active.filter(company=>company.priority==='high').length,'家','activity','优先进入定向检索','优先级'],
-      ['范围内资料',linked,'份','upload','按正式名称或别名识别','已归类']
+      ['范围内资料',linked,'份','upload','按正式名称或别名识别','已归类'],
+      ['不在挖掘范围',excludedVendors.length,'家','stop','不会进入搜索和 Agent','明确排除']
     ].map(([title,value,unit,ico,sub,tag])=>`<div class="metric"><div class="metric-top">${title}<div class="metric-icon">${icon(ico)}</div></div><div class="metric-value">${value}<small>${unit}</small></div><div class="metric-bottom">${pill(tag,'violet')}${esc(sub)}</div></div>`).join('')}</section>`+
-    (companies.length?`<div class="scope-grid">${companies.map(company=>{
+    (miningCompanies.length?`<div class="scope-grid">${miningCompanies.map(company=>{
       const documents=state.portfolio.documents.filter(document=>document.targetCompanyId===company.id).length;
       const categories=(company.categories || []).map(category=>pill(category,'blue')).join('');
       return `<article class="panel scope-card ${company.status==='paused'?'paused':''}"><div class="scope-card-head"><div class="product-symbol">${icon('building')}</div><div><span class="eyebrow">${esc(companyPriorities[company.priority] || companyPriorities.normal)}</span><h3>${esc(company.name)}</h3>${company.website?`<a href="${esc(company.website)}" target="_blank" rel="noopener noreferrer">${esc(new URL(company.website).hostname)} ↗</a>`:'<span class="muted">官网待补充</span>'}${categories?`<div class="scope-category-tags">${categories}</div>`:''}</div><div class="tag-stack">${pill(company.status==='active'?'启用中':'已暂停',company.status==='active'?'violet':'outline')}${pill(`${documents} 份资料`,'outline')}</div></div><dl class="scope-facts"><div><dt>名称别名</dt><dd>${esc(company.aliases.join('、') || '—')}</dd></div><div><dt>重点市场</dt><dd>${esc(company.markets.join('、') || '未限定')}</dd></div><div><dt>产品线</dt><dd>${esc(company.productLines.join('、') || '未限定')}</dd></div></dl>${company.notes?`<p class="scope-note">${esc(company.notes)}</p>`:''}<div class="product-card-footer"><span>更新于 ${fmt(company.updatedAt)}</span><div>${button('edit-company','编辑','ghost small','edit',`data-id="${company.id}"`)}${button('toggle-company',company.status==='active'?'暂停':'恢复','secondary small',company.status==='active'?'stop':'play',`data-id="${company.id}" data-status="${company.status==='active'?'paused':'active'}"`)}</div></div></article>`;
-    }).join('')}</div>`:empty('尚未设置目标厂商','添加正式公司名称及常用品牌或英文别名。之后导入资料时可直接选择，自动发现也会限定在已启用厂商内。',button('add-company','添加第一家厂商','primary','plus')));
+    }).join('')}</div>`:empty('尚未设置挖掘目标厂商','添加正式公司名称及常用品牌或英文别名。自动发现会限定在已启用且未被明确排除的厂商内。',button('add-company','添加第一家厂商','primary','plus')))+
+    (excludedVendors.length?`<div class="section-title mt"><h2>明确排除厂商 <span class="count">${excludedVendors.length}</span></h2><span class="field-help">排除状态优先于“启用中”设置</span></div><div class="banner exclusion-banner">${icon('stop')}<span><strong>${esc(excludedVendors.map(vendor=>vendor.name).join('、'))}不在挖掘范围内。</strong>系统不会为这些厂商生成定向检索、不会送入本地匹配或双 Agent，也不会形成新的人工待办；已有历史资料仅保留审计。</span></div><div class="scope-grid excluded-scope-grid">${excludedVendors.map(vendor=>`<article class="panel scope-card excluded"><div class="scope-card-head"><div class="product-symbol">${icon('stop')}</div><div><span class="eyebrow">明确排除厂商</span><h3>${esc(vendor.name)}</h3><span class="muted">${esc((vendor.domains || []).join('、') || '按厂商名称与别名识别')}</span></div><div class="tag-stack">${pill('不在挖掘范围','red')}</div></div><dl class="scope-facts"><div><dt>名称别名</dt><dd>${esc((vendor.aliases || []).join('、') || '—')}</dd></div><div><dt>实际效果</dt><dd>跳过联网检索、资料匹配和双 Agent 审查</dd></div></dl><p class="scope-note">历史资料及既有审核记录不会删除，仅用于审计追溯。</p></article>`).join('')}</div>`:'');
 }
 
 function scanProgressPanel(){

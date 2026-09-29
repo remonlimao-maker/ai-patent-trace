@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
-import { Scanner, assessPublicEvidence, attributeTargetCompany, buildScanQueries, canonicalURL, classifyPublicSource, defaultMonitoringConfig, excludedCompanyForResult, normalizeMonitoringConfig } from '../lib/scanner.mjs';
+import { Scanner, assessPublicEvidence, attributeTargetCompany, buildScanQueries, canonicalURL, classifyPublicSource, defaultMonitoringConfig, excludedCompanyForResult, excludedTargetCompany, normalizeMonitoringConfig } from '../lib/scanner.mjs';
 import { AppError, targetCompany } from '../lib/domain.mjs';
 import { createDemo } from '../lib/demo.mjs';
 import { indexPatent } from '../lib/vector.mjs';
@@ -20,10 +20,19 @@ test('target company attribution requires an official domain or strong third-par
 });
 
 test('excluded companies match official and third-party headlines without scanning body mentions',()=>{
-  const excluded=['华为','Huawei'];
+  const excluded=['华为','Huawei','中兴','ZTE'];
   assert.equal(excludedCompanyForResult({title:'5G Antenna White Paper',url:'https://carrier.huawei.com/whitepaper.pdf'},excluded),'Huawei');
   assert.equal(excludedCompanyForResult({title:'Huawei AAU5613 teardown',url:'https://lab.example/report'},excluded),'Huawei');
+  assert.equal(excludedCompanyForResult({title:'ZTE Open RAN technical whitepaper',url:'https://lab.example/report'},excluded),'ZTE');
   assert.equal(excludedCompanyForResult({title:'Independent RAN report',url:'https://lab.example/report',text:'Huawei is mentioned incidentally.'},excluded),'');
+});
+
+test('excluded target companies never receive targeted search queries',()=>{
+  const huawei=targetCompany({name:'华为',aliases:'Huawei',website:'https://www.huawei.com'}),zte=targetCompany({name:'中兴',aliases:'ZTE',website:'https://www.zte.com.cn'}),nokia=targetCompany({name:'诺基亚',aliases:'Nokia',website:'https://www.nokia.com'});
+  const config={...defaultMonitoringConfig(),broad:false,maxQueries:3,excludeCompanies:['华为','Huawei','中兴','ZTE'],excludeDomains:['huawei.com','zte.com.cn']};
+  assert.equal(excludedTargetCompany(huawei,config),true);assert.equal(excludedTargetCompany(zte,config),true);assert.equal(excludedTargetCompany(nokia,config),false);
+  const queries=buildScanQueries(config,{targetCompanies:[huawei,zte,nokia]},[]);
+  assert.ok(queries.length);assert.ok(queries.every(query=>query.targetCompanyId===nokia.id));
 });
 
 test('monitoring policy normalizes lists and validates enabled lanes',()=>{

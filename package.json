@@ -1,6 +1,6 @@
 {
   "name": "ai-patent-trace",
-  "version": "1.18.36",
+  "version": "1.18.38",
   "private": true,
   "type": "module",
   "description": "Local vector-indexed patent portfolio and external product-evidence screening workspace",
