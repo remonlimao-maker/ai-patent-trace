@@ -51,3 +51,13 @@ test('a source excluded by monitoring policy is removed from old assignment snap
   assert.deepEqual(createReviewAssignmentPlan({projects:[projects[0]],scanItems,evidenceCases}).pairs,[]);
   assert.equal(buildReviewAssignmentReport({plan:legacyPlan,projects:[projects[0]],scanItems,evidenceCases}).summary.pending,0);
 });
+
+test('history-success changes are applied to an existing assignment snapshot in real time',()=>{
+  const scanItems=[{id:'s1',status:'new',targetCompanyId:'ericsson',company:'爱立信',evidenceQuality:{accepted:true},screening:[{projectId:'p1',status:'candidate'}],patentStates:{p1:{status:'reviewed',triage:triage('medium')}}}];
+  const evidenceCases=[{id:'e1',scanItemId:'s1',targetCompanyId:'ericsson',company:'爱立信',candidates:[{projectId:'p1'}],patentStates:scanItems[0].patentStates,currentTriage:triage('medium',{patentProjectIds:['p1']}),historySuccessProjectIds:['p1'],patentReviews:{}}];
+  const plan={version:1,createdAt:'2026-09-23T00:00:00.000Z',pairs:[{sourceId:'s1',projectId:'p1',tier:'medium'}]},scope={targetCompanies:[{id:'ericsson',name:'爱立信',aliases:['Ericsson']}],historySuccessGroups:{p1:{ericsson:{companyKey:'ericsson',companyName:'爱立信'}}}};
+  let report=buildReviewAssignmentReport({plan,projects:[projects[0]],scanItems,evidenceCases,scope});
+  assert.equal(report.summary.pending,0);assert.equal(report.summary.completed,0);assert.equal(report.summary.excludedHistory,1);assert.equal(report.rows[0].patents[0].excludedHistory,1);
+  scope.historySuccessGroups={};evidenceCases[0].historySuccessProjectIds=[];report=buildReviewAssignmentReport({plan,projects:[projects[0]],scanItems,evidenceCases,scope});
+  assert.equal(report.summary.pending,1);assert.equal(report.summary.excludedHistory,0);
+});

@@ -181,7 +181,7 @@ export function createApp(options={}) {
   };
   const reviewAssignment=(evidenceCases=reviewCaseSummaries())=>{
     const projects=store.projects(),scanItems=store.scanItemSummaries(),scope=store.scope(),plan=scope.reviewAssignmentPlan || createReviewAssignmentPlan({projects,scanItems,evidenceCases,scope});
-    return {...buildReviewAssignmentReport({plan,projects,scanItems,evidenceCases}),persisted:Boolean(scope.reviewAssignmentPlan)};
+    return {...buildReviewAssignmentReport({plan,projects,scanItems,evidenceCases,scope}),persisted:Boolean(scope.reviewAssignmentPlan)};
   };
   const reviewWorkspace=()=>{const cases=reviewCaseSummaries();return {reviewCases:reviewCases(cases),reviewAssignment:reviewAssignment(cases)};};
   const portfolio=()=>{
@@ -261,7 +261,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.39',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.40',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
