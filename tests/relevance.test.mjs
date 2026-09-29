@@ -75,5 +75,6 @@ test('monitoring groups use each patent’s own Agent result, not another patent
   item.suspicious=true;item.screening=[...Array.from({length:13},()=>({...item.screening[0]})),item.screening[1]];app.store.saveScanItem(item);
   const evidence=syncEvidenceCase(app.store,item,'relevance-test');assert.equal(evidence.candidates.length,14);
   const reviewResponse=await fetch(base+'/api/review-cases',{headers:{'X-App-Token':app.token}});assert.equal(reviewResponse.status,200);
-  const review=(await reviewResponse.json()).cases.find(row=>row.id===evidence.id);assert.equal(review.candidates.length,14);assert.ok(review.candidates.some(candidate=>candidate.projectId===second.id));assert.equal(review.patentStates[first.id].triage.tier,'unrelated');
+  const review=(await reviewResponse.json()).cases.find(row=>row.id===evidence.id);assert.deepEqual(review.candidates.map(candidate=>candidate.projectId),[second.id]);assert.ok(!review.candidates[0].passages);assert.ok(!review.patentStates[first.id]);
+  const detailResponse=await fetch(base+`/api/review-cases/${evidence.id}`,{headers:{'X-App-Token':app.token}});assert.equal(detailResponse.status,200);const detail=await detailResponse.json();assert.equal(detail.candidates.length,14);assert.ok(detail.candidates.some(candidate=>candidate.projectId===second.id));assert.equal(detail.patentStates[first.id].triage.tier,'unrelated');
 });
