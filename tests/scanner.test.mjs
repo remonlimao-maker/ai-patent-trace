@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store } from '../lib/store.mjs';
-import { Scanner, assessPublicEvidence, attributeTargetCompany, buildScanQueries, canonicalURL, classifyPublicSource, defaultMonitoringConfig, normalizeMonitoringConfig } from '../lib/scanner.mjs';
+import { Scanner, assessPublicEvidence, attributeTargetCompany, buildScanQueries, canonicalURL, classifyPublicSource, defaultMonitoringConfig, excludedCompanyForResult, normalizeMonitoringConfig } from '../lib/scanner.mjs';
 import { AppError, targetCompany } from '../lib/domain.mjs';
 import { createDemo } from '../lib/demo.mjs';
 import { indexPatent } from '../lib/vector.mjs';
@@ -19,11 +19,19 @@ test('target company attribution requires an official domain or strong third-par
   assert.equal(attributeTargetCompany({title:'Independent product analysis',url:'https://lab.example/report',text:'Nokia AirScale was measured. The Nokia radio was tested under load.'},nokia)?.id,nokia.id);
 });
 
+test('excluded companies match official and third-party headlines without scanning body mentions',()=>{
+  const excluded=['华为','Huawei'];
+  assert.equal(excludedCompanyForResult({title:'5G Antenna White Paper',url:'https://carrier.huawei.com/whitepaper.pdf'},excluded),'Huawei');
+  assert.equal(excludedCompanyForResult({title:'Huawei AAU5613 teardown',url:'https://lab.example/report'},excluded),'Huawei');
+  assert.equal(excludedCompanyForResult({title:'Independent RAN report',url:'https://lab.example/report',text:'Huawei is mentioned incidentally.'},excluded),'');
+});
+
 test('monitoring policy normalizes lists and validates enabled lanes',()=>{
-  const config=normalizeMonitoringConfig({broadTopics:'Wi-Fi 7\n5G RedCap\nWi-Fi 7',watchDomains:'https://example.com/path',excludeDomains:'noise.example',sourceTypes:['manual','expert_blog'],maxQueries:6,maxResults:3});
+  const config=normalizeMonitoringConfig({broadTopics:'Wi-Fi 7\n5G RedCap\nWi-Fi 7',watchDomains:'https://example.com/path',excludeDomains:'noise.example',excludeCompanies:'华为\nHuawei\n华为',sourceTypes:['manual','expert_blog'],maxQueries:6,maxResults:3});
   assert.deepEqual(config.broadTopics,['Wi-Fi 7','5G RedCap']);
   assert.deepEqual(config.watchDomains,['example.com']);
   assert.deepEqual(config.excludeDomains,['noise.example']);
+  assert.deepEqual(config.excludeCompanies,['华为','Huawei']);
   assert.throws(()=>normalizeMonitoringConfig({targeted:false,broad:false}),/至少启用一项/);
   assert.throws(()=>normalizeMonitoringConfig({maxQueries:20}),/2–12/);
   assert.throws(()=>normalizeMonitoringConfig({archiveFocused:true,archiveDirectory:'relative/folder'}),/绝对路径/);
@@ -217,7 +225,7 @@ test('quality migration restores an official technical blog to pending Agent rev
   const company=targetCompany({name:'Samsung',website:'https://www.samsung.com/global/business/networks/'});store.saveScope({id:'default',targetCompanies:[company]});const feature=project.claims[0].features[0],stamp=new Date().toISOString();
   store.saveScanItem({id:'samsung-energy-blog',title:'BLOG | Samsung Research',url:'https://research.samsung.com/blog/Energy-Saving-for-6G-Network-Part-I',canonicalUrl:'https://research.samsung.com/blog/Energy-Saving-for-6G-Network-Part-I',domain:'research.samsung.com',text:'Samsung Research 6G energy saving uses traffic-aware scheduling, time, frequency, spatial and power adaptation, including active transmit antenna ports.',kind:'web_extract',sha256:'energy-blog',sourceType:'technical_media',lane:'targeted',targetCompanyId:company.id,company:company.name,inScope:true,relevanceScore:.8,evidenceQuality:{accepted:false,score:0},screening:[{projectId:project.id,patentNumber:project.patentNumber,title:project.title,score:55,matchedFeatures:1,totalFeatures:5,matchedFeatureIds:[feature.id],signals:[feature.label],status:'candidate',analysisLevel:'feature'}],patentStates:{[project.id]:{status:'reviewed',triage:{tier:'low'},agentAssessments:[{agentRole:'submitter',tier:'low'}],suspicious:false}},triage:{tier:'low'},suspicious:false,status:'new',seenCount:1,firstSeenAt:stamp,lastSeenAt:stamp,capturedAt:stamp,updatedAt:stamp});
   const scanner=new Scanner(store,()=>({}),{autoStart:false});t.after(()=>scanner.close());const item=store.scanItem('samsung-energy-blog');
-  assert.equal(item.evidenceQuality.accepted,true);assert.equal(item.evidenceQuality.policyVersion,1);assert.equal(item.sourceType,'expert_blog');assert.equal(item.patentStates[project.id].status,'new');assert.equal(item.patentStates[project.id].triage,null);assert.equal(scanner.pendingReviewItems().length,1);
+  assert.equal(item.evidenceQuality.accepted,true);assert.equal(item.evidenceQuality.policyVersion,2);assert.equal(item.sourceType,'expert_blog');assert.equal(item.patentStates[project.id].status,'new');assert.equal(item.patentStates[project.id].triage,null);assert.equal(scanner.pendingReviewItems().length,1);
   let fullItemLoads=0;const scanItem=store.scanItem.bind(store);store.scanItem=(...args)=>{fullItemLoads++;return scanItem(...args);};
   const restarted=new Scanner(store,()=>({}),{autoStart:false});restarted.close();assert.equal(fullItemLoads,0);
 });

@@ -43,3 +43,11 @@ test('a patent-document relation moved to intake is no longer pending evidence r
   const report=buildReviewAssignmentReport({plan:legacyPlan,projects:[projects[0]],scanItems,evidenceCases});
   assert.equal(report.summary.pending,0);
 });
+
+test('a source excluded by monitoring policy is removed from old assignment snapshots',()=>{
+  const scanItems=[{id:'s1',status:'new',evidenceQuality:{accepted:false,reason:'已按配置排除厂商 华为'},screening:[{projectId:'p1',status:'candidate'}],patentStates:{p1:{status:'reviewed',triage:triage('medium')}}}];
+  const evidenceCases=[{id:'e1',scanItemId:'s1',evidenceQuality:scanItems[0].evidenceQuality,candidates:[{projectId:'p1'}],patentStates:scanItems[0].patentStates,currentTriage:triage('medium',{patentProjectIds:['p1']}),patentReviews:{}}];
+  const legacyPlan={version:1,createdAt:'2026-09-29T00:00:00.000Z',pairs:[{sourceId:'s1',projectId:'p1',tier:'medium'}]};
+  assert.deepEqual(createReviewAssignmentPlan({projects:[projects[0]],scanItems,evidenceCases}).pairs,[]);
+  assert.equal(buildReviewAssignmentReport({plan:legacyPlan,projects:[projects[0]],scanItems,evidenceCases}).summary.pending,0);
+});
