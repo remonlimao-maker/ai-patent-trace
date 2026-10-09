@@ -33,6 +33,7 @@ test('HTTP workflow: import, create, evidence, review, invalidation, exports and
   r=await fetch(base+'/app.js');assert.equal(r.status,200);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);
   r=await fetch(base+'/hierarchy-search.js');assert.equal(r.status,200);assert.match(await r.text(),/buildHierarchySearchIndex/);
   r=await fetch(base+'/intake-hierarchy.js');assert.equal(r.status,200);assert.match(await r.text(),/buildIntakeHierarchy/);
+  r=await fetch(base+'/review-navigation.js');assert.equal(r.status,200);assert.match(await r.text(),/reviewDestinationRoute/);
   const demo=(await(await fetch(base+'/api/projects')).json()).projects[0];
   r=await request(`/api/projects/${demo.id}/products`,{name:'real data'});assert.equal(r.status,400);
   const content='1. 一种装置，包括压力传感器。';
@@ -230,7 +231,7 @@ test('shared team login uses an application session instead of browser Basic Aut
   response=await fetch(base+'/login');assert.equal(response.status,200);assert.match(await response.text(),/登录团队工作区/);
   response=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'team',password:'wrong-password'})});assert.equal(response.status,401);
   response=await fetch(base+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username:'team',password:'office-password-123'})});assert.equal(response.status,200);const cookie=response.headers.get('set-cookie').split(';')[0];assert.match(cookie,/^patent_trace_session=/);
-  response=await fetch(base+'/api/session',{headers:{Cookie:cookie}});assert.equal(response.status,200);const session=await response.json();assert.equal(session.authentication.required,true);assert.equal(session.authentication.username,'team');assert.ok(session.authentication.expiresAt>Date.now());assert.equal(session.authentication.sessionHours,12);assert.equal(session.version,'1.18.43');
+  response=await fetch(base+'/api/session',{headers:{Cookie:cookie}});assert.equal(response.status,200);const session=await response.json();assert.equal(session.authentication.required,true);assert.equal(session.authentication.username,'team');assert.ok(session.authentication.expiresAt>Date.now());assert.equal(session.authentication.sessionHours,12);assert.equal(session.version,'1.18.44');
   response=await fetch(base+'/api/system-status',{headers:{Cookie:cookie}});assert.equal(response.status,200);const systemStatus=await response.json();assert.ok(systemStatus.memory.totalBytes>0);assert.ok(systemStatus.memory.availableBytes>=0);assert.ok(systemStatus.memory.availableBytes<=systemStatus.memory.totalBytes);assert.ok(['healthy','warning','critical'].includes(systemStatus.memory.pressure));assert.ok(systemStatus.disk.totalBytes>0);assert.ok(systemStatus.disk.availableBytes>=0);assert.ok(systemStatus.disk.availableBytes<=systemStatus.disk.totalBytes);assert.ok(['healthy','warning','critical'].includes(systemStatus.disk.pressure));
   response=await fetch(base+'/api/projects',{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json','X-App-Token':session.token},body:JSON.stringify({title:'Team patent',claimText:'1. A team claim.'})});assert.equal(response.status,201);
   response=await fetch(base+'/api/auth/logout',{method:'POST',headers:{Cookie:cookie,'Content-Type':'application/json','X-App-Token':session.token},body:'{}'});assert.equal(response.status,200);assert.match(response.headers.get('set-cookie'),/Max-Age=0/);
@@ -240,7 +241,7 @@ test('shared team login uses an application session instead of browser Basic Aut
 test('team public collaboration exposes the full workspace and redirects the old read-only path',async t=>{
   const directory=mkdtempSync(join(tmpdir(),'patent-public-admin-test-')),app=createApp({directory,accessPassword:'fallback-password-123',publicAdmin:true});app.server.listen(0,'127.0.0.1');await once(app.server,'listening');
   t.after(async()=>{await new Promise(resolve=>app.server.close(resolve));app.store.close();rmSync(directory,{recursive:true,force:true});});
-  const base=`http://127.0.0.1:${app.server.address().port}`;let response=await fetch(base+'/api/session');assert.equal(response.status,200);const session=await response.json();assert.equal(session.publicAdmin,true);assert.equal(session.version,'1.18.43');
+  const base=`http://127.0.0.1:${app.server.address().port}`;let response=await fetch(base+'/api/session');assert.equal(response.status,200);const session=await response.json();assert.equal(session.publicAdmin,true);assert.equal(session.version,'1.18.44');
   response=await fetch(base+'/public',{redirect:'manual'});assert.equal(response.status,302);assert.equal(response.headers.get('location'),'/');
   response=await fetch(base+'/api/projects',{method:'POST',headers:{'Content-Type':'application/json','X-App-Token':session.token},body:JSON.stringify({title:'Team patent',claimText:'1. A team claim.'})});assert.equal(response.status,201);
 });
