@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildIntakeHierarchy } from '../public/intake-hierarchy.js';
+import { buildIntakeHierarchy, intakeHumanReviewFor } from '../public/intake-hierarchy.js';
 
 const patents=[
   {id:'p1',patentNumber:'CN1',title:'一种节能控制方法',reviewOwner:'甲'},
@@ -30,4 +30,17 @@ test('legacy and manual intake documents keep a truthful fallback hierarchy',()=
   const groups=buildIntakeHierarchy(documents,patents).flatMap(theme=>theme.patents);
   assert.deepEqual(new Set(groups.map(group=>group.projectId)),new Set(['p1','p2','unassigned']));
   assert.equal(groups.filter(group=>group.projectId!=='unassigned').reduce((sum,group)=>sum+group.relations,0),2);
+});
+
+test('a patent-specific intake card never borrows another patent review',()=>{
+  const otherReview={humanReview:{reviewer:'陈召娣',note:'属于另一件专利'}};
+  const document={humanReviews:{p1:otherReview}};
+  assert.equal(intakeHumanReviewFor(document,'p2'),null);
+  assert.equal(intakeHumanReviewFor(document,'p1'),otherReview);
+  assert.equal(intakeHumanReviewFor(document,'unassigned'),otherReview);
+});
+
+test('an unassigned legacy card does not guess when several patent reviews exist',()=>{
+  const document={humanReviews:{p1:{humanReview:{reviewer:'甲'}},p2:{humanReview:{reviewer:'乙'}}}};
+  assert.equal(intakeHumanReviewFor(document,'unassigned'),null);
 });

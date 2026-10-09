@@ -3,7 +3,7 @@ import { PATENT_THEMES, patentTheme, groupPatentThemes } from './theme.js';
 import { companyKeyFor, historySuccessGroup, historySuccessCompanyCount, historySuccessCompanyNames } from './history-success.js';
 import { buildHierarchySearchIndex, findHierarchySearchResults } from './hierarchy-search.js';
 import { reviewWorkflowStage } from './review-workflow.js';
-import { buildIntakeHierarchy } from './intake-hierarchy.js';
+import { buildIntakeHierarchy, intakeHumanReviewFor } from './intake-hierarchy.js';
 
 const $ = selector => document.querySelector(selector);
 const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -419,10 +419,6 @@ function reviewAssignmentView(){
     ].map(([title,value,unit,ico,sub])=>`<div class="metric"><div class="metric-top">${title}<div class="metric-icon">${icon(ico)}</div></div><div class="metric-value">${value}<small>${unit}</small></div><div class="metric-bottom">${esc(sub)}</div></div>`).join('')}</section>`+table;
 }
 
-function intakeHumanReviewFor(document,projectId){
-  if(projectId && projectId!=='unassigned' && document.humanReviews?.[projectId])return document.humanReviews[projectId];
-  const reviews=Object.values(document.humanReviews || {});return reviews.length===1?reviews[0]:null;
-}
 function intakeHumanReviewHTML(document,projectId){
   const record=intakeHumanReviewFor(document,projectId),review=record?.humanReview || {};if(!record || !review.reviewer && !review.note && !review.reviewedAt && (!review.status || review.status==='pending') && (!review.conclusion || review.conclusion==='undetermined'))return '';
   const reviewer=review.reviewer || '未署名审核人',note=review.note || '本次人工复查未填写评论。',meta=[reviewStatuses[review.status] || review.status,expertConclusions[review.conclusion] || review.conclusion,review.reviewedAt?fmt(review.reviewedAt):'',record.reviewHistory?.length?`另有 ${record.reviewHistory.length} 条历史记录`:null].filter(Boolean).join(' · ');

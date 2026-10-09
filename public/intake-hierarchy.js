@@ -2,6 +2,17 @@ import { PATENT_THEMES, patentTheme } from './theme.js';
 
 const unique = values => [...new Set(values.filter(Boolean))];
 
+export function intakeHumanReviewFor(document={},projectId='') {
+  const reviews=document.humanReviews || {};
+  // A promoted clue is rendered under a concrete patent whenever the reviewer
+  // selected one. Never borrow another patent's sole review in that case: the
+  // same public document may legitimately have independent conclusions for
+  // several patents. The single-review fallback is retained only for genuinely
+  // unassigned legacy records where no patent relationship is available.
+  if(projectId && projectId!=='unassigned')return reviews[projectId] || null;
+  const rows=Object.values(reviews);return rows.length===1?rows[0]:null;
+}
+
 function relationProjectIds(document={}) {
   const recorded=unique(Array.isArray(document.intakeProjectIds)?document.intakeProjectIds:[]);
   if(recorded.length)return recorded;
