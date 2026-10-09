@@ -13,3 +13,12 @@ export function historySuccessGroup(scope,projectId,item){
 export function historySuccessCompanyCount(scope,projectId){
   return Object.keys(scope?.historySuccessGroups?.[projectId] || {}).length;
 }
+
+export function historySuccessCompanyNames(scope,projectId){
+  const companies=scope?.targetCompanies || [],byId=new Map(companies.map(company=>[company.id,company.name])),groups=scope?.historySuccessGroups?.[projectId] || {},names=[];
+  for(const [key,record] of Object.entries(groups)){
+    const companyKey=record?.companyKey || key,name=String(record?.companyName || byId.get(companyKey) || byId.get(key) || (String(companyKey).startsWith('name:')?String(companyKey).slice(5):'')).trim();
+    if(name && !names.includes(name))names.push(name);
+  }
+  return names.sort((a,b)=>a.localeCompare(b,'zh-CN'));
+}

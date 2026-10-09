@@ -133,7 +133,8 @@ export function createApp(options={}) {
   migrateLegacyScanReferences();migrateLegacyIntakeProjectIds();relinkDocuments();
   ensureEvidenceLibrary(store);
   const scanReviewFor=(scanItemId,detailed=false)=>{if(!scanItemId)return null;try{const scan=store.scanItem(scanItemId),triage=scan.triage || null,base={scanItemId:scan.id,sourceType:scan.sourceType,lane:scan.lane,query:scan.query || '',capturedAt:scan.capturedAt,publishedDate:scan.publishedDate || null,kind:scan.kind,suspicious:Boolean(scan.suspicious),evidenceQuality:scan.evidenceQuality || null,triage};return detailed?{...base,agentAssessments:scan.agentAssessments || [],screening:scan.screening || [],patentStates:scan.patentStates || {}}:base;}catch{return null;}};
-  const evidenceList=()=>store.evidenceDocuments().map(stored=>{const document=hydrateEvidenceDocument(stored);classifyDocument(document);const {text,...summary}=document;return {...summary,scanReview:scanReviewFor(document.scanItemId),intakeStatus:document.intakeStatus || (document.attachments?.length?'accepted':'pending'),textPreview:text.slice(0,500)};});
+  const evidenceHumanReviewIndex=()=>{const scansByCase=new Map(store.evidenceCaseSummaries().map(item=>[item.id,item.scanItemId])),result=new Map();for(const review of store.evidenceRelationReviews()){const scanItemId=scansByCase.get(review.evidenceCaseId);if(!scanItemId)continue;const reviews=result.get(scanItemId) || {};reviews[review.projectId]=review;result.set(scanItemId,reviews);}return result;};
+  const evidenceList=()=>{const humanReviewIndex=evidenceHumanReviewIndex();return store.evidenceDocuments().map(stored=>{const document=hydrateEvidenceDocument(stored);classifyDocument(document);const {text,...summary}=document;return {...summary,scanReview:scanReviewFor(document.scanItemId),humanReviews:humanReviewIndex.get(document.scanItemId) || {},intakeStatus:document.intakeStatus || (document.attachments?.length?'accepted':'pending'),textPreview:text.slice(0,500)};});};
   const patentImportContext=()=>{
     const patentNumbers=new Set(),fileHashes=new Set(),spreadsheetRows=new Set();
     for(const project of store.projects().filter(project=>!project.isDemo)){
@@ -261,7 +262,7 @@ export function createApp(options={}) {
       if(req.method==='POST' && path==='/api/auth/logout'){
         const sessionId=cookiesFrom(req.headers.cookie)[sessionCookieName];if(sessionId)authSessions.delete(sessionId);res.setHeader('Set-Cookie',cookieHeader(req,'',0));return json(res,{authenticated:false});
       }
-      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.40',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
+      if(req.method==='GET' && path==='/api/session')return json(res,{token,settings:settings.publicView(),version:'1.18.41',publicAdmin,authentication:{required:authRequired,username:session?.username || '',expiresAt:session?.expiresAt || null,sessionHours:authRequired?sessionHours:null}});
       if(req.method==='GET' && path==='/api/system-status')return json(res,await readSystemStatus());
       if(req.method==='GET' && path==='/api/portfolio')return json(res,portfolio());
       if(req.method==='PATCH' && path==='/api/system-preferences'){
@@ -384,7 +385,7 @@ export function createApp(options={}) {
       const evidenceMatch=path.match(/^\/api\/evidence\/([a-f0-9-]+)(?:\/(rescreen|attach))?$/);
       if(evidenceMatch){
         const stored=store.evidenceDocument(evidenceMatch[1]), document=hydrateEvidenceDocument(stored), action=evidenceMatch[2] || '';
-        if(req.method==='GET' && !action)return json(res,{...classifyDocument(document),scanReview:scanReviewFor(document.scanItemId,true)});
+        if(req.method==='GET' && !action)return json(res,{...classifyDocument(document),scanReview:scanReviewFor(document.scanItemId,true),humanReviews:evidenceHumanReviewIndex().get(document.scanItemId) || {}});
         if(req.method==='PATCH' && !action){
           const input=await body(req),current=hydrateEvidenceDocument(store.evidenceDocument(evidenceMatch[1])),hasStatus=Object.hasOwn(input,'intakeStatus'),status=String(input.intakeStatus || ''),metadataKeys=['title','targetCompanyId','company','productName','model','version','documentType','market','locator'],hasMetadata=metadataKeys.some(key=>Object.hasOwn(input,key));
           if(!hasStatus && !hasMetadata)throw new AppError('没有可保存的线索信息');
