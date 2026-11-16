@@ -1,0 +1,61 @@
+@startuml
+title AI Patent Trace — Evidence Gate Design Logic
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam activityBorderColor #7D8EA5
+skinparam activityBackgroundColor #EEF4FF
+skinparam activityDiamondBackgroundColor #FFF4DC
+skinparam activityDiamondBorderColor #C69B45
+skinparam ArrowColor #53657D
+
+start
+:保存来源 URL、正文、时间和 SHA-256;
+
+if (来源质量和技术范围合格?) then (是)
+  :本地术语关系 + 向量召回;
+else (否)
+  :保留过滤原因;
+  stop
+endif
+
+if (存在可解释的专利候选?) then (是)
+  :提交 Agent 独立初筛;
+else (否)
+  :不消耗双 Agent 调用;
+  stop
+endif
+
+if (high / medium 且\nID、结构、逐字引文有效?) then (是)
+  :复核 Agent 独立复核;
+else (否)
+  :保存低优先或待补审状态;
+  stop
+endif
+
+if (复核批准且\n第二次程序校验通过?) then (是)
+  :冻结证据包;
+  :保存提交、复核、分歧和调用轨迹;
+else (否)
+  :保存降级 / 驳回 / 失败原因;
+  :关系保持可人工复查;
+  stop
+endif
+
+:具名专家复查“专利 × 资料”关系;
+
+if (进入下一步?) then (是)
+  :集体评审投入等级;
+  :按关系补证和核实产品 / 版本 / 市场;
+  if (最终核实成功?) then (是)
+    :登记挖杀成功并保留审计历史;
+  else (否)
+    :登记放弃线索并保留审计历史;
+  endif
+else (否)
+  :记录排除依据并结束该关系;
+endif
+
+stop
+@enduml

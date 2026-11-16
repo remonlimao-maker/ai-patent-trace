@@ -1,0 +1,65 @@
+@startuml
+title AI Patent Trace — Dual-Agent Evidence Flow
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam defaultFontName Arial
+skinparam sequenceArrowThickness 1
+skinparam sequenceGroupBorderColor #9AA9BC
+skinparam sequenceGroupBackgroundColor #F8FAFD
+skinparam ParticipantBorderColor #7D8EA5
+skinparam ParticipantBackgroundColor #EEF4FF
+skinparam ArrowColor #53657D
+
+actor "调查人员" as User
+participant "浏览器工作台" as UI
+participant "Scanner\n编排器" as O
+participant "Tavily" as Search
+database "SQLite / 文件快照" as Store
+participant "混合召回" as Retrieval
+participant "提交 Agent" as A
+participant "复核 Agent" as B
+participant "确定性门禁" as Gate
+participant "人工审核" as Human
+
+User -> UI : 启动专项或定时扫描
+UI -> O : 专利范围 + 厂商范围 + 调用预算
+O -> O : 冻结范围、预算和运行 ID
+O -> A : 独立请求：生成受范围约束的检索计划
+A --> O : 结构化查询列表
+O -> Search : 搜索并提取正文
+Search --> O : URL + 标题 + 正文 + 时间
+O -> Store : 规范 URL、SHA-256 去重、保存来源版本
+O -> Retrieval : 资料正文 + 专利范围
+Retrieval -> Store : 读取专利特征和向量索引
+Retrieval --> O : 可解释的“专利 × 资料”候选及命中片段
+
+loop 每个候选关系（按专利顺序执行）
+  O -> A : 独立请求 A\n证据片段 + 候选特征
+  A --> O : tier + patentIds + quotes + gaps
+  O -> Gate : 校验结构、候选范围和逐字引文
+
+  alt 提交为 high / medium 且校验通过
+    O -> B : 独立请求 B\n原始证据 + 候选特征 + 提交提案
+    B --> O : approve / downgrade / reject + 独立引文
+    O -> Gate : 再次校验 ID、层级和逐字引文
+
+    alt 复核批准且门禁通过
+      Gate -> Store : 同步证据包和双 Agent 轨迹
+    else 分歧、降级、接口失败或引文无效
+      Gate -> Store : 保存原因；关系保持待审或低优先
+    end
+  else 非候选或提交无效
+    Gate -> Store : 保存初筛结果，不创建证据包
+  end
+end
+
+UI -> Store : 读取证据包与完整历史
+Store --> Human : 原文、引文、模型轨迹、来源和缺口
+Human --> Store : 具名复查、集体评审、最终核实
+
+note over A,B
+  A 与 B 不共享会话、历史消息或隐式记忆。
+  两者之间只传递显式、可审计的结构化提案。
+end note
+@enduml

@@ -1,0 +1,88 @@
+@startuml
+title AI Patent Trace — System Architecture
+
+top to bottom direction
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam componentStyle rectangle
+skinparam linetype ortho
+skinparam defaultFontName Arial
+skinparam defaultTextAlignment center
+skinparam ArrowColor #53657D
+skinparam packageBorderColor #9AA9BC
+skinparam packageBackgroundColor #F8FAFD
+
+actor "专利工程师 / 技术专家" as User
+
+package "访问层" as Access {
+  component "Caddy HTTPS\n或 localhost" as Ingress #EEF4FF
+  component "浏览器工作台" as UI #EEF4FF
+  component "Node.js HTTP API\n会话 · 权限 · 静态资源" as API #DDEBFF
+  Ingress -right-> UI
+  UI -right-> API
+}
+
+package "核心业务与智能流水线" as Core {
+  component "资产与\n监测范围" as Asset #EAF7F1
+  component "Scanner 编排器\n范围 · 预算 · 重试 · 进度" as Scanner #EAF7F1
+  component "混合召回\n术语关系 + 向量近邻" as Retrieval #EAF7F1
+  component "提交 Agent\n候选 + 引文 + 缺口" as Submitter #FFF4DC
+  component "独立复核 Agent\n批准 / 降级 / 驳回" as Reviewer #FFF4DC
+  component "确定性门禁\nID · 层级 · 逐字引文" as Gate #FFE9E7
+  component "证据与人工工作流\n复查 · 评审 · 补证 · 核实" as Evidence #EDE8FF
+
+  Asset -right-> Scanner
+  Scanner -right-> Retrieval
+  Retrieval -right-> Submitter
+  Submitter -right-> Reviewer
+  Reviewer -right-> Gate
+  Gate -right-> Evidence
+}
+
+package "端口与适配器" as Adapters {
+  component "Provider Adapter\n搜索 · 模型 · 智慧芽" as Providers #F3F6FA
+  component "Persistence Gateway\n事务 · 版本 · 审计" as Persistence #F3F6FA
+  Providers -[hidden]right-> Persistence
+}
+
+package "系统边界外" as External {
+  cloud "Tavily\n搜索与正文提取" as Tavily #F8F8F8
+  cloud "模型 Provider\nOpenAI / DeepSeek / GLM / Kimi / Custom" as Models #F8F8F8
+  cloud "智慧芽 D114\n可选权利要求来源" as Patsnap #F8F8F8
+  Tavily -[hidden]right-> Models
+  Models -[hidden]right-> Patsnap
+}
+
+package "本地数据层" as LocalData {
+  database "SQLite\n事实数据与审计历史" as Facts #F2F5F9
+  database "sqlite-vec\n384 维派生索引" as Vectors #F2F5F9
+  folder "data/\n原件 · 快照 · 证据归档" as Files #F2F5F9
+  Facts -[hidden]right-> Vectors
+  Vectors -[hidden]right-> Files
+}
+
+User -down-> Ingress
+API -down-> Core
+Core -down-> Providers
+Core -down-> Persistence
+
+Providers -down-> Tavily
+Providers -down-> Models
+Providers -down-> Patsnap
+
+Persistence -down-> Facts
+Persistence -down-> Vectors
+Persistence -down-> Files
+
+External -[hidden]right-> LocalData
+
+note bottom of Gate
+  模型不能绕过程序门禁，
+  也不能写入人工法律结论。
+end note
+
+note bottom of Vectors
+  派生数据，可由事实层重建；
+  不作为唯一证据。
+end note
+@enduml
